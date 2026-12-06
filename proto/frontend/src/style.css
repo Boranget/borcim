@@ -137,7 +137,7 @@ body {
 }
 
 .composition {
-  width: min(94vw, calc(58vh * 1.6), 1320px);
+  width: min(94vw, calc(68vh * 1.6), 1320px);
   min-height: clamp(44px, 6.6vh, 78px);
   padding: 8px clamp(14px, 1.6vw, 22px);
   border-radius: 16px;
@@ -190,7 +190,7 @@ body {
 /* --------------------------------------------------------------- grid */
 
 .grid {
-  width: min(94vw, calc(58vh * 1.6), 1320px);
+  width: min(94vw, calc(68vh * 1.6), 1320px);
   aspect-ratio: 8 / 5;
   display: grid;
   grid-template-columns: repeat(8, minmax(0, 1fr));
@@ -282,23 +282,26 @@ body {
   text-shadow: 0 2px 12px rgba(0, 0, 0, 0.4);
 }
 
-.label.long {
-  font-size: clamp(12px, 1.15vw, 18px);
-}
-
-.label.xlong {
-  font-size: clamp(10px, 0.9vw, 14px);
-}
-
-.hint {
+.sub {
   min-height: 1em;
   font-size: clamp(8px, 0.62vw, 11px);
+  line-height: 1.05;
   color: var(--muted);
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.sub:empty {
+  display: none;
+}
+
+.label.wrap {
+  white-space: normal;
+  word-break: break-all;
+  line-height: 1.08;
 }
 
 .prob {
@@ -335,9 +338,6 @@ body {
   color: #ffe9b0;
   font-size: clamp(16px, 1.9vw, 30px);
 }
-.kind-candidate .label.long {
-  font-size: clamp(13px, 1.25vw, 20px);
-}
 
 .kind-association {
   --tint: rgba(192, 132, 252, 0.75);
@@ -358,7 +358,7 @@ body {
   color: #ccfbf1;
   font-size: clamp(13px, 1.2vw, 19px);
 }
-.kind-function .hint {
+.kind-function .sub {
   color: rgba(153, 246, 228, 0.55);
 }
 
@@ -507,13 +507,28 @@ kbd {
   }
 }
 
-@media (max-width: 700px), (max-height: 620px) {
+@media (max-height: 620px) {
   .brand p,
-  .hint {
+  .bottom > .hint {
     display: none;
+  }
+  .logo {
+    width: 38px;
+    height: 38px;
+    border-radius: 12px;
+    font-size: 23px;
+  }
+  .brand h1 {
+    font-size: 18px;
   }
   .grid,
   .composition {
-    width: min(96vw, calc(56vh * 1.6));
+    width: min(94vw, calc(64vh * 1.6), 1320px);
+  }
+}
+
+@media (max-width: 700px) {
+  .brand p {
+    display: none;
   }
 }

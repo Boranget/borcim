@@ -72,13 +72,96 @@ for (let i = 0; i < 40; i++) {
   b.className = "cell empty";
   b.dataset.cell = String(i);
   b.type = "button";
-  b.innerHTML = `<span class="label"></span><span class="hint"></span><i class="prob"></i>`;
+  b.innerHTML = `<span class="label"></span><span class="sub"></span><i class="prob"></i>`;
   b.addEventListener("click", () => send({ type: "click", cell: i }));
   grid.appendChild(b);
   buttons.push(b);
 }
 
 const lastLabels: string[] = new Array(40).fill("");
+
+// Bubble text is laid out by hand rather than with fixed font sizes: an 8x5
+// grid has to stay readable from 55 px cells (1280x720 at 150% scaling) up to
+// 140 px cells (a 1080p TV), and "展开 +6" or a 3-character candidate must not
+// be clipped at either end. Font size is estimated from the glyph mix, then
+// corrected once by measuring the real rendered width.
+const FONT_CAP: Record<string, number> = {
+  letter: 34,
+  digit: 32,
+  symbol: 28,
+  function: 23,
+  candidate: 36,
+  association: 32,
+};
+
+function textUnits(text: string): number {
+  let units = 0;
+  for (const ch of text) {
+    units += (ch.codePointAt(0) ?? 0) >= 0x2e80 ? 1 : 0.56;
+  }
+  return Math.max(0.5, units);
+}
+
+function fitLabel(
+  text: string,
+  kind: string,
+  hasSub: boolean,
+  cellW: number,
+  cellH: number,
+): { size: number; wrap: boolean } {
+  const availW = Math.max(10, cellW - 12);
+  const availH = Math.max(10, cellH - 12 - (hasSub ? 10 : 0));
+  const units = textUnits(text);
+  const byWidth = (availW / units) * 0.94;
+  const byHeight = availH / 1.16;
+  const cap = FONT_CAP[kind] ?? 26;
+
+  if (byWidth < 11 && units >= 4) {
+    // A long word would be unreadable on one line in a small cell; wrap it
+    // over two or three lines instead of shrinking to 7 px.
+    let size = Math.min(cap, 24, availW / 3);
+    const perLine = Math.max(1, Math.floor(availW / size));
+    const lines = Math.ceil(units / perLine);
+    size = Math.min(size, availH / (lines * 1.08));
+    return { size: Math.max(10, size), wrap: true };
+  }
+
+  return { size: Math.max(8, Math.min(cap, byWidth, byHeight)), wrap: false };
+}
+
+function applyFonts(): void {
+  const sizes: number[] = new Array(40).fill(0);
+
+  // Pass 1: all writes. Only the first cell is measured because every cell in
+  // the grid has identical dimensions.
+  const cellW = buttons[0].clientWidth;
+  const cellH = buttons[0].clientHeight;
+  for (let i = 0; i < 40; i++) {
+    const el = buttons[i];
+    if (el.classList.contains("empty")) continue;
+    const labelEl = el.querySelector<HTMLElement>(".label")!;
+    const subEl = el.querySelector<HTMLElement>(".sub")!;
+    const kind = el.className.replace(/^cell kind-/, "").split(" ")[0];
+    const fit = fitLabel(labelEl.textContent ?? "", kind, subEl.textContent !== "", cellW, cellH);
+    labelEl.classList.toggle("wrap", fit.wrap);
+    labelEl.style.fontSize = `${fit.size.toFixed(2)}px`;
+    sizes[i] = fit.wrap ? 0 : fit.size;
+  }
+
+  // Pass 2: one read layout, then shrink only the single-line labels the
+  // estimate missed.
+  const fixes: Array<[HTMLElement, number]> = [];
+  for (let i = 0; i < 40; i++) {
+    if (!sizes[i]) continue;
+    const labelEl = buttons[i].querySelector<HTMLElement>(".label")!;
+    if (labelEl.clientWidth > 0 && labelEl.scrollWidth > labelEl.clientWidth + 1) {
+      fixes.push([labelEl, sizes[i] * (labelEl.clientWidth / labelEl.scrollWidth) * 0.97]);
+    }
+  }
+  for (const [labelEl, size] of fixes) {
+    labelEl.style.fontSize = `${Math.max(7.5, size).toFixed(2)}px`;
+  }
+}
 
 function send(message: unknown) {
   if (socket && socket.readyState === WebSocket.OPEN) {
@@ -135,7 +218,7 @@ function render(state: Snapshot) {
       el.className = "cell empty";
       el.disabled = true;
       el.querySelector<HTMLElement>(".label")!.textContent = "";
-      el.querySelector<HTMLElement>(".hint")!.textContent = "";
+      el.querySelector<HTMLElement>(".sub")!.textContent = "";
       el.querySelector<HTMLElement>(".prob")!.style.width = "0%";
       lastLabels[i] = "";
       continue;
@@ -148,12 +231,12 @@ function render(state: Snapshot) {
     el.setAttribute("aria-label", `${cell.label} ${cell.hint}`);
 
     const labelEl = el.querySelector<HTMLElement>(".label")!;
-    const hintEl = el.querySelector<HTMLElement>(".hint")!;
+    const subEl = el.querySelector<HTMLElement>(".sub")!;
     const probEl = el.querySelector<HTMLElement>(".prob")!;
 
     labelEl.textContent = cell.label;
-    labelEl.className = `label${cell.label.length > 3 ? " long" : ""}${cell.label.length > 6 ? " xlong" : ""}`;
-    hintEl.textContent = cell.kind === "candidate" || cell.kind === "association" ? "" : cell.hint;
+    subEl.textContent =
+      cell.kind === "candidate" || cell.kind === "association" ? "" : cell.hint;
     probEl.style.width = `${Math.min(100, Math.round(cell.p * 140))}%`;
 
     const signature = `${cell.id}|${cell.label}`;
@@ -164,6 +247,8 @@ function render(state: Snapshot) {
     }
     lastLabels[i] = signature;
   }
+
+  applyFonts();
 
   if (state.event && state.event.kind === "commit" && state.event.text) {
     toast(`上屏：${state.event.text}`);
@@ -241,6 +326,12 @@ window.addEventListener("keydown", (event) => {
   event.preventDefault();
   if (event.repeat && key !== "up" && key !== "down" && key !== "left" && key !== "right") return;
   send({ type: "key", key });
+});
+
+let resizeTimer = 0;
+window.addEventListener("resize", () => {
+  window.clearTimeout(resizeTimer);
+  resizeTimer = window.setTimeout(applyFonts, 100);
 });
 
 connect();

@@ -1,0 +1,37 @@
+"""Unit tests for the prefix letter model and its stop probability."""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+BACKEND = Path(__file__).resolve().parents[1] / "backend"
+sys.path.insert(0, str(BACKEND))
+
+from pinyin_model import PinyinLetterModel  # noqa: E402
+
+
+class TestPinyinModel(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.model = PinyinLetterModel.from_dict()
+
+    def test_letter_continuation(self) -> None:
+        probs = self.model.next_probs("zhon")
+        self.assertGreater(probs["g"], 0.8)
+        self.assertEqual(self.model.stop_prob("zhon"), 0.0)
+
+    def test_complete_word_can_end(self) -> None:
+        # "zhong hua" is a word: a large part of its mass must be "stop",
+        # otherwise the next-letter model promises "n" (zhonghuan) forever.
+        self.assertGreater(self.model.stop_prob("zhonghua"), 0.55)
+        self.assertGreater(self.model.stop_prob("nihao"), 0.7)
+
+    def test_unknown_prefix_is_neutral(self) -> None:
+        self.assertEqual(self.model.stop_prob("qqqq"), 0.0)
+        self.assertEqual(len(self.model.next_probs("qqqq")), 26)
+
+
+if __name__ == "__main__":
+    unittest.main()

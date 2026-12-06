@@ -22,9 +22,22 @@ import math
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Optional
 
 DEFAULT_DICT = Path(__file__).resolve().parents[2] / "rime" / "data" / "luna_pinyin.dict.yaml"
+
+# Pseudo transition that means "the word can end here". Word endings contribute
+# no letters, so without an explicit stop event a prefix that is already a
+# complete word looks like it always continues: after ``zhonghua`` every code
+# in the dictionary happens to continue with ``n`` (zhonghuan ...), which made
+# the next-letter model promise 93% for a letter the user did not want.
+STOP = "\x00"
+
+# Dictionary rows are not usage weighted (中华 and 中环 are one row each), so a
+# plain P(end) = endings / (endings + continuations) underrates stopping.
+# A modest prior makes a fully segmented word win over a speculative letter,
+# which is what Enter should mean after the user finishes typing.
+STOP_WEIGHT = 3.5
 
 # English fallback: roughly the letter frequencies of everyday English text.
 _ENGLISH = {
@@ -83,13 +96,17 @@ class PinyinLetterModel:
             for i, ch in enumerate(joined):
                 if ch.isalpha():
                     model.counts[joined[:i]][ch.lower()] += weight
+            # A syllable boundary is a place where a word may end, so add a
+            # stop event for every token boundary (including the final one).
+            pos = 0
+            for token in tokens:
+                pos += len(token)
+                model.counts[joined[:pos]][STOP] += weight * STOP_WEIGHT
 
         return model
 
-    def next_probs(self, prefix: str) -> dict[str, float]:
-        """Distribution over ``a``..``z`` after ``prefix``."""
+    def _counter(self, prefix: str) -> Optional[Counter[str]]:
         prefix = "".join(ch for ch in prefix.lower() if ch.isalpha())
-        base = {ch: v / 100.0 for ch, v in _ENGLISH.items()}
         counter = self.counts.get(prefix)
         if not counter:
             # Back off to the longest known suffix, so a typo does not flatten
@@ -98,12 +115,31 @@ class PinyinLetterModel:
                 counter = self.counts.get(prefix[cut:])
                 if counter:
                     break
+        return counter
+
+    def next_probs(self, prefix: str) -> dict[str, float]:
+        """Distribution over ``a``..``z`` after ``prefix``."""
+        base = {ch: v / 100.0 for ch, v in _ENGLISH.items()}
+        counter = self._counter(prefix)
         if not counter:
             return _smooth(base, base, 0.0)
 
-        total = sum(counter.values())
+        total = sum(v for k, v in counter.items() if k != STOP)
+        if total <= 0:
+            return _smooth(base, base, 0.0)
         empirical = {ch: counter.get(ch, 0) / total for ch in base}
         return _smooth(empirical, base)
+
+    def stop_prob(self, prefix: str) -> float:
+        """Probability that the word ends with ``prefix`` instead of continuing."""
+        counter = self._counter(prefix)
+        if not counter:
+            return 0.0
+        letters = sum(counter.get(ch, 0.0) for ch in _ENGLISH)
+        stop = counter.get(STOP, 0.0)
+        if letters + stop <= 0:
+            return 0.0
+        return stop / (letters + stop)
 
     def is_complete_syllable(self, prefix: str) -> bool:
         return prefix.lower() in self.syllables

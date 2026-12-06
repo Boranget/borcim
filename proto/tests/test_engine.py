@@ -93,6 +93,22 @@ class TestEngine(unittest.TestCase):
         kinds = {a.kind for a in self.engine.cells}
         self.assertIn("association", kinds)
 
+    def test_finished_word_commits_with_one_enter(self) -> None:
+        # A complete, segmented word must beat the next-letter model, otherwise
+        # Enter types "zhonghuan" instead of committing "中华".
+        for word in ("zhonghua", "women", "beijing"):
+            with self.subTest(word=word):
+                for ch in word:
+                    tap(self.engine, f"letter:{ch}")
+                self.assertTrue(self.engine.preedit)
+                focus = self.engine.cells[self.engine.focus]
+                self.assertEqual(focus.kind, "candidate", focus)
+                expected = self.engine.candidates[0].text
+                self.engine.key("enter")
+                self.assertTrue(self.engine.committed.endswith(expected))
+                self.assertEqual(self.engine.preedit, "")
+                self.engine.key("backspace")
+
     def test_expansion_steps(self) -> None:
         for ch in "shi":
             tap(self.engine, f"letter:{ch}")

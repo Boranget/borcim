@@ -144,7 +144,11 @@ class InputEngine:
                 for ch in "tiashw":
                     probs[ch] = probs.get(ch, 0.0) * 1.35
             return _normalise(probs, 0.85)
-        return _normalise(self.model.next_probs(self.preedit), 1.0)
+        # The continuation mass is 1 - P(word ends here). A complete word like
+        # "zhonghua" leaves only a fraction for further letters, so its top
+        # candidate outranks a speculative next letter and Enter commits.
+        mass = max(0.08, 1.0 - self.model.stop_prob(self.preedit))
+        return _normalise(self.model.next_probs(self.preedit), mass)
 
     def _source_actions(self, total_p: float) -> list[Action]:
         items = self.source
@@ -218,7 +222,7 @@ class InputEngine:
             if len(src) > self.reveal:
                 if self.reveal < REVEAL_STEPS[-1]:
                     step = next(s for s in REVEAL_STEPS if s > self.reveal)
-                    add("expand", f"展开 +{step - self.reveal}", 0.15, None, hint="候选")
+                    add("expand", "展开", 0.15, None, hint=f"+{step - self.reveal} 候选")
                 else:
                     add("fullpage", "全部", 0.12, None, hint="40 个")
         return acts
