@@ -12,8 +12,10 @@ the Vite dev server on :5173, which proxies ``/ws`` here.
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import threading
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -53,6 +55,16 @@ app.add_middleware(
 _bridge: RimeBridge | None = None
 _model: PinyinLetterModel | None = None
 _init_lock = threading.Lock()
+METRICS = BACKEND.parent / "metrics.jsonl"
+
+
+def _log_metric(record: dict) -> None:
+    """Append one line per committed word; failures must never break input."""
+    try:
+        with METRICS.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
 
 
 def helpers() -> tuple[RimeBridge, PinyinLetterModel]:
@@ -83,19 +95,46 @@ async def websocket(ws: WebSocket) -> None:
     bridge, model = helpers()
     sid = bridge.create_session()
     engine = InputEngine(bridge, sid, model)
+
+    started = time.perf_counter()
+    arrows = 0
+    keys = 0
+    commits = 0
     try:
         await ws.send_json(engine.snapshot())
         while True:
             msg = await ws.receive_json()
             kind = msg.get("type")
             if kind == "key":
-                engine.key(str(msg.get("key", "")))
+                name = str(msg.get("key", ""))
+                keys += 1
+                if name in {"up", "down", "left", "right"}:
+                    arrows += 1
+                engine.key(name)
             elif kind == "click":
+                keys += 1
                 engine.click(int(msg.get("cell", -1)))
             else:
                 await ws.send_json({"error": f"unknown message: {kind}"})
                 continue
-            await ws.send_json(engine.snapshot())
+
+            snapshot = engine.snapshot()
+            event = snapshot.get("event")
+            if event and event.get("kind") == "commit":
+                commits += 1
+                _log_metric(
+                    {
+                        "ts": round(time.time(), 3),
+                        "text": event.get("text", ""),
+                        "arrows": arrows,
+                        "keys": keys,
+                        "commit": commits,
+                        "elapsed_ms": round((time.perf_counter() - started) * 1000),
+                    }
+                )
+                arrows = 0
+                keys = 0
+            await ws.send_json(snapshot)
     except WebSocketDisconnect:
         pass
     finally:

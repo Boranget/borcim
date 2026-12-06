@@ -24,7 +24,7 @@ CHROME = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
 TEMP = Path(r"C:\Users\luj\AppData\Local\Temp\opencode")
 
 
-def capture(url: str, out: Path, wait: float = 4.0, width: int = 1600, height: int = 1000) -> None:
+def capture(url: str, out: Path, wait: float = 6.0, width: int = 1600, height: int = 1000) -> None:
     TEMP.mkdir(parents=True, exist_ok=True)
     profile = Path(tempfile.mkdtemp(prefix="borcim-shot-", dir=TEMP))
     port = 9333
@@ -34,6 +34,7 @@ def capture(url: str, out: Path, wait: float = 4.0, width: int = 1600, height: i
             "--headless=new",
             "--disable-gpu",
             "--hide-scrollbars",
+            "--run-all-compositor-stages-before-draw",
             f"--window-size={width},{height}",
             f"--remote-debugging-port={port}",
             f"--user-data-dir={profile}",

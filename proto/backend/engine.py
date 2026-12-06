@@ -213,14 +213,14 @@ class InputEngine:
             add("collapse", "收起", 0.12, (0, 2), hint="返回字母")
         else:
             src = self.source
+            if self.reveal > RING_K:
+                add("collapse", "收起", 0.06, (0, 2), hint="回到环")
             if len(src) > self.reveal:
                 if self.reveal < REVEAL_STEPS[-1]:
                     step = next(s for s in REVEAL_STEPS if s > self.reveal)
                     add("expand", f"展开 +{step - self.reveal}", 0.15, None, hint="候选")
                 else:
                     add("fullpage", "全部", 0.12, None, hint="40 个")
-            elif self.reveal > RING_K:
-                add("collapse", "收起", 0.06, (0, 2))
         return acts
 
     def _letter_actions(self) -> list[Action]:
@@ -273,30 +273,35 @@ class InputEngine:
 
     def _build_actions(self) -> list[Action]:
         functions = self._function_actions()
-        essential = [a for a in functions]
-        extra: list[Action] = []
-
-        if self.layer == "letters":
-            extra.extend(self._letter_actions())
-            extra.extend(self._punctuation_actions())
-            total = 0.92
-        elif self.layer == "digits":
-            extra.extend(self._digit_actions())
-            total = 0.80
-        else:
-            extra.extend(self._symbol_actions())
-            total = 0.50
-
-        extra.extend(self._source_actions(total))
 
         if self.fullpage:
-            # Full page is rank-ordered, handled separately.
             return []
 
-        room = CELLS - len(essential)
-        extra.sort(key=lambda a: a.p, reverse=True)
-        selected = essential + extra[:room]
-        return selected
+        if self.layer == "letters":
+            letters = self._letter_actions()
+            punctuation = self._punctuation_actions()
+            total = 0.92
+        elif self.layer == "digits":
+            letters = self._digit_actions()
+            punctuation = []
+            total = 0.80
+        else:
+            letters = self._symbol_actions()
+            punctuation = []
+            total = 0.50
+
+        # Revealed candidates/associations are an explicit user request, so they
+        # reserve cells. The layer's own keys (26 letters / digits / symbols)
+        # come next, so the ring keeps every letter reachable; punctuation only
+        # fills what is left.
+        source = self._source_actions(total)
+        essential = functions + source
+        room = max(0, CELLS - len(essential))
+        letters.sort(key=lambda a: a.p, reverse=True)
+        primary = letters[:room]
+        left = room - len(primary)
+        secondary = sorted(punctuation, key=lambda a: a.p, reverse=True)[:left]
+        return essential + primary + secondary
 
     def _fullpage_actions(self) -> list[Action]:
         src = self.source
@@ -420,6 +425,10 @@ class InputEngine:
         self._refresh()
 
     def _type_letter(self, ch: str) -> None:
+        # A new letter changes the candidate set; collapse back to the ring so
+        # all 26 letter bubbles stay reachable.
+        self.reveal = RING_K
+        self.fullpage = False
         if self.mode == "english":
             self.committed += ch.upper() if self.shift else ch
             self._refresh()

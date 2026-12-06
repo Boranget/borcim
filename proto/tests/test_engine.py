@@ -100,9 +100,41 @@ class TestEngine(unittest.TestCase):
         for expected in (10, 16, 22):
             tap(self.engine, "fn:expand")
             self.assertEqual(self.engine.reveal, expected)
+            self.assertIsNotNone(
+                next((a for a in self.engine.cells if a.id == "fn:collapse"), None)
+            )
         self.assertIsNotNone(
             next((a for a in self.engine.cells if a.id == "fn:fullpage"), None)
         )
+
+    def test_all_letters_visible_with_ring_candidates(self) -> None:
+        self.assertEqual(sum(1 for a in self.engine.cells if a.kind == "letter"), 26)
+        tap(self.engine, "letter:n")
+        letters = {a.id for a in self.engine.cells if a.kind == "letter"}
+        self.assertEqual(len(letters), 26)
+        self.assertTrue(self.engine.candidates)
+
+    def test_association_expansion(self) -> None:
+        for ch in "nihao":
+            tap(self.engine, f"letter:{ch}")
+        tap(self.engine, "cand:0")
+        self.assertGreaterEqual(self.engine.prediction_count, 10)
+        self.assertEqual(self.engine.reveal, 4)
+        tap(self.engine, "fn:expand")
+        self.assertEqual(self.engine.reveal, 10)
+        associations = [a for a in self.engine.cells if a.kind == "association"]
+        self.assertEqual(len(associations), 10)
+
+    def test_space_newline_and_cancel(self) -> None:
+        tap(self.engine, "fn:space")
+        self.assertEqual(self.engine.committed, " ")
+        tap(self.engine, "fn:enter")
+        self.assertTrue(self.engine.committed.endswith(" \n"))
+        tap(self.engine, "letter:n")
+        self.assertEqual(self.engine.preedit, "n")
+        tap(self.engine, "fn:cancel")
+        self.assertEqual(self.engine.preedit, "")
+        self.assertEqual(self.engine.committed, " \n")
 
     def test_fullpage_and_collapse(self) -> None:
         for ch in "shi":
