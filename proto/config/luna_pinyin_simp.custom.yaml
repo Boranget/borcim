@@ -1,0 +1,23 @@
+# Applied to luna_pinyin_simp by RIME's custom-patch mechanism.
+# This file is installed into rime/user_proto by setup_user_proto.py.
+patch:
+  # One RimeGetContext call returns a whole "page" of candidates.
+  # The prototype maps a page to its 40-cell full-page view.
+  "menu/page_size": 50
+
+  # librime-predict
+  "engine/processors/@before 0": predictor
+  "engine/translators/@before 0": predict_translator
+  "switches/@after last": { name: prediction, states: [关闭预测, 开启预测], reset: 1 }
+  "predictor/db": predict.db
+  # Match page_size so a prediction round does not silently open a second page.
+  "predictor/max_candidates": 50
+  "predictor/max_iterations": 1
+
+  # librime-octagram. The .gram file lives in rime/data/ and is resolved
+  # by its base name. Simplified word model from rime-octagram-data.
+  grammar:
+    language: zh-hans-t-essay-bgw
+  "translator/contextual_suggestions": true
+  "translator/max_homophones": 7
+  "translator/max_homographs": 7

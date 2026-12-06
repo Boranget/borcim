@@ -1,0 +1,6 @@
+# Applied to default.yaml by RIME's custom-patch mechanism.
+# This file is installed into rime/user_proto by setup_user_proto.py.
+patch:
+  schema_list:
+    - schema: luna_pinyin_simp
+  menu/page_size: 50

@@ -1,0 +1,246 @@
+import "./style.css";
+
+type Kind = "letter" | "digit" | "symbol" | "candidate" | "association" | "function" | "inert";
+
+interface Cell {
+  id: string;
+  kind: Kind;
+  label: string;
+  p: number;
+  hint: string;
+  index: number;
+  inert: boolean;
+  cell: number;
+}
+
+interface Snapshot {
+  cells: Cell[];
+  focus: number;
+  committed: string;
+  preedit: string;
+  mode: "chinese" | "english";
+  layer: "letters" | "digits" | "symbols";
+  shift: boolean;
+  reveal: number;
+  fullpage: boolean;
+  candidate_count: number;
+  prediction_count: number;
+  event: { kind: string; text: string; message: string } | null;
+}
+
+const app = document.querySelector<HTMLDivElement>("#app")!;
+
+app.innerHTML = `
+  <div class="shell">
+    <header class="top">
+      <div class="brand">
+        <span class="logo">b</span>
+        <div>
+          <h1>borcim</h1>
+          <p>五键气泡输入</p>
+        </div>
+      </div>
+      <div class="status" id="status"></div>
+    </header>
+
+    <main class="stage">
+      <section class="composition" id="composition">
+        <div class="committed" id="committed"><span class="placeholder">输入文字…</span></div>
+        <div class="preedit" id="preedit"></div>
+      </section>
+      <div class="grid" id="grid" role="grid" aria-label="气泡键盘"></div>
+    </main>
+
+    <footer class="bottom">
+      <div class="hint"><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> 移动 <kbd>Enter</kbd> 确认</div>
+      <div class="connection" id="connection"><i></i><span>连接中</span></div>
+    </footer>
+  </div>
+  <div class="toast" id="toast"></div>
+`;
+
+const grid = document.querySelector<HTMLDivElement>("#grid")!;
+const committedEl = document.querySelector<HTMLDivElement>("#committed")!;
+const preeditEl = document.querySelector<HTMLDivElement>("#preedit")!;
+const statusEl = document.querySelector<HTMLDivElement>("#status")!;
+const connectionEl = document.querySelector<HTMLDivElement>("#connection")!;
+const toastEl = document.querySelector<HTMLDivElement>("#toast")!;
+
+const buttons: HTMLButtonElement[] = [];
+for (let i = 0; i < 40; i++) {
+  const b = document.createElement("button");
+  b.className = "cell empty";
+  b.dataset.cell = String(i);
+  b.type = "button";
+  b.innerHTML = `<span class="label"></span><span class="hint"></span><i class="prob"></i>`;
+  b.addEventListener("click", () => send({ type: "click", cell: i }));
+  grid.appendChild(b);
+  buttons.push(b);
+}
+
+const lastLabels: string[] = new Array(40).fill("");
+
+function send(message: unknown) {
+  if (socket && socket.readyState === WebSocket.OPEN) {
+    socket.send(JSON.stringify(message));
+  }
+}
+
+function setConnection(text: string, state: "ok" | "wait" | "bad") {
+  connectionEl.className = `connection ${state}`;
+  connectionEl.querySelector("span")!.textContent = text;
+}
+
+function toast(text: string) {
+  toastEl.textContent = text;
+  toastEl.classList.add("show");
+  window.setTimeout(() => toastEl.classList.remove("show"), 900);
+}
+
+function render(state: Snapshot) {
+  const committed = state.committed;
+  if (committed) {
+    committedEl.textContent = committed;
+  } else {
+    committedEl.innerHTML = `<span class="placeholder">输入文字…</span>`;
+  }
+  committedEl.scrollTop = committedEl.scrollHeight;
+
+  if (state.preedit) {
+    preeditEl.innerHTML = `<span>${escapeHtml(state.preedit)}</span><b class="caret"></b>`;
+  } else {
+    preeditEl.innerHTML = "";
+  }
+
+  const modeLabel = state.mode === "chinese" ? "中文" : "English";
+  const layerLabel = state.layer === "letters" ? "字母" : state.layer === "digits" ? "数字" : "符号";
+  const counts =
+    state.mode === "chinese" && state.preedit
+      ? `候选 ${state.candidate_count}`
+      : state.prediction_count
+        ? `联想 ${state.prediction_count}`
+        : "";
+  statusEl.innerHTML = `
+    <span class="chip mode-${state.mode}">${modeLabel}</span>
+    <span class="chip">${layerLabel}</span>
+    ${state.shift ? `<span class="chip">ABC</span>` : ""}
+    ${counts ? `<span class="chip accent">${counts}</span>` : ""}
+    ${state.fullpage ? `<span class="chip accent">全页</span>` : ""}
+  `;
+
+  for (let i = 0; i < 40; i++) {
+    const cell = state.cells[i];
+    const el = buttons[i];
+    if (!cell || cell.inert) {
+      el.className = "cell empty";
+      el.disabled = true;
+      el.querySelector<HTMLElement>(".label")!.textContent = "";
+      el.querySelector<HTMLElement>(".hint")!.textContent = "";
+      el.querySelector<HTMLElement>(".prob")!.style.width = "0%";
+      lastLabels[i] = "";
+      continue;
+    }
+
+    el.disabled = false;
+    const focused = i === state.focus;
+    el.className = `cell kind-${cell.kind}${focused ? " focus" : ""}`;
+    el.style.setProperty("--p", String(Math.max(0.02, Math.min(1, cell.p))));
+    el.setAttribute("aria-label", `${cell.label} ${cell.hint}`);
+
+    const labelEl = el.querySelector<HTMLElement>(".label")!;
+    const hintEl = el.querySelector<HTMLElement>(".hint")!;
+    const probEl = el.querySelector<HTMLElement>(".prob")!;
+
+    labelEl.textContent = cell.label;
+    labelEl.className = `label${cell.label.length > 3 ? " long" : ""}${cell.label.length > 6 ? " xlong" : ""}`;
+    hintEl.textContent = cell.kind === "candidate" || cell.kind === "association" ? "" : cell.hint;
+    probEl.style.width = `${Math.min(100, Math.round(cell.p * 140))}%`;
+
+    const signature = `${cell.id}|${cell.label}`;
+    if (lastLabels[i] && lastLabels[i] !== signature) {
+      el.classList.remove("pop");
+      void el.offsetWidth;
+      el.classList.add("pop");
+    }
+    lastLabels[i] = signature;
+  }
+
+  if (state.event && state.event.kind === "commit" && state.event.text) {
+    toast(`上屏：${state.event.text}`);
+  }
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+}
+
+let socket: WebSocket | null = null;
+let retry = 0;
+
+// Debug/demo hook: ?auto=nihao! types n,i,h,a,o and presses Enter.
+// Handy for screenshots and for rehearsing the five-key flow.
+const autoParam = new URLSearchParams(location.search).get("auto");
+let autoQueue: string[] | null = autoParam ? [...autoParam] : null;
+let autoBusy = false;
+
+function pumpAuto(state: Snapshot) {
+  if (!autoQueue || autoBusy) return;
+  while (autoQueue[0] === "!") {
+    autoQueue.shift();
+    autoBusy = true;
+    send({ type: "key", key: "enter" });
+    return;
+  }
+  const ch = autoQueue[0];
+  if (ch === undefined) return;
+  const target = state.cells.find((c) => c.id === `letter:${ch}`);
+  if (!target) return;
+  autoQueue.shift();
+  autoBusy = true;
+  send({ type: "click", cell: target.cell });
+}
+
+function connect() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  socket = new WebSocket(`${proto}://${location.host}/ws`);
+  setConnection("连接中", "wait");
+
+  socket.addEventListener("open", () => {
+    retry = 0;
+    setConnection("已连接", "ok");
+  });
+  socket.addEventListener("message", (event) => {
+    const data = JSON.parse(event.data) as Snapshot;
+    autoBusy = false;
+    render(data);
+    pumpAuto(data);
+  });
+  socket.addEventListener("close", () => {
+    setConnection("重连中", "bad");
+    retry = Math.min(retry + 1, 5);
+    window.setTimeout(connect, retry * 700);
+  });
+  socket.addEventListener("error", () => socket?.close());
+}
+
+const keyMap: Record<string, string> = {
+  ArrowUp: "up",
+  ArrowDown: "down",
+  ArrowLeft: "left",
+  ArrowRight: "right",
+  Enter: "enter",
+  // Debug convenience on a PC keyboard; the TV remote only sends the five keys.
+  Backspace: "backspace",
+  Escape: "escape",
+  " ": "space",
+};
+
+window.addEventListener("keydown", (event) => {
+  const key = keyMap[event.key];
+  if (!key) return;
+  event.preventDefault();
+  if (event.repeat && key !== "up" && key !== "down" && key !== "left" && key !== "right") return;
+  send({ type: "key", key });
+});
+
+connect();

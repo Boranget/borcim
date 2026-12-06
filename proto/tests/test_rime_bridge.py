@@ -1,0 +1,81 @@
+"""M0 acceptance: drive librime through the ctypes bridge.
+
+Run with:
+    python proto/tests/test_rime_bridge.py -v
+"""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+BACKEND = Path(__file__).resolve().parents[1] / "backend"
+sys.path.insert(0, str(BACKEND))
+
+from rime_bridge import RimeBridge  # noqa: E402
+from setup_user_proto import setup_user_proto  # noqa: E402
+
+
+class TestRimeBridge(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        setup_user_proto()
+        cls.bridge = RimeBridge()
+        cls.sid = cls.bridge.create_session()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.bridge.destroy_session(cls.sid)
+        cls.bridge.finalize()
+
+    def setUp(self) -> None:
+        self.bridge.clear_composition(self.sid)
+
+    def test_ni_has_candidates(self) -> None:
+        self.bridge.type_text(self.sid, "ni")
+        ctx = self.bridge.get_context(self.sid)
+        self.assertEqual(ctx.preedit, "ni")
+        self.assertTrue(ctx.candidates)
+        texts = [c.text for c in ctx.candidates]
+        self.assertIn("你", texts, f"candidates were: {texts}")
+
+    def test_page_size_is_50(self) -> None:
+        self.bridge.type_text(self.sid, "ni")
+        ctx = self.bridge.get_context(self.sid)
+        self.assertEqual(ctx.page_size, 50)
+        self.assertGreaterEqual(len(ctx.candidates), 20)
+
+    def test_select_ni(self) -> None:
+        self.bridge.type_text(self.sid, "ni")
+        ctx = self.bridge.get_context(self.sid)
+        texts = [c.text for c in ctx.candidates]
+        index = texts.index("你")
+        self.assertTrue(self.bridge.select_candidate(self.sid, index))
+        self.assertEqual(self.bridge.get_commit(self.sid), "你")
+
+    def test_select_beyond_default_page(self) -> None:
+        """A candidate past index 4 proves select is not limited to one small page."""
+        self.bridge.type_text(self.sid, "ni")
+        ctx = self.bridge.get_context(self.sid)
+        self.assertGreater(len(ctx.candidates), 10)
+        index = 10
+        expected = ctx.candidates[index].text
+        self.assertTrue(self.bridge.select_candidate(self.sid, index))
+        self.assertEqual(self.bridge.get_commit(self.sid), expected)
+
+    def test_prediction_after_commit(self) -> None:
+        self.bridge.type_text(self.sid, "wo")
+        ctx = self.bridge.get_context(self.sid)
+        texts = [c.text for c in ctx.candidates]
+        index = texts.index("我")
+        self.assertTrue(self.bridge.select_candidate(self.sid, index))
+        self.assertEqual(self.bridge.get_commit(self.sid), "我")
+
+        predicted = [c.text for c in self.bridge.get_context(self.sid).candidates]
+        self.assertTrue(predicted, "RIME predict should offer associations after a commit")
+        self.assertIn("的", predicted, f"predictions were: {predicted}")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

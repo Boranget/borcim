@@ -1,0 +1,119 @@
+"""Character-level pinyin letter model built from the Luna Pinyin dictionary.
+
+Given the raw preedit (e.g. ``"nih"``) we want a probability distribution over
+the next typed letter. The luna_pinyin dictionary already contains ~70k
+``text <tab> code`` rows, so instead of shipping a separate corpus we count
+transitions over all codes:
+
+    for code in codes:
+        for i, ch in enumerate(code):
+            counts[code[:i]][ch] += weight
+
+The result is a compact prefix trie of counts. It captures the fact that after
+``n`` an ``i`` is likely, after ``ni`` an ``h``/``a``/``u`` is likely, and so on.
+
+This is intentionally not a language model. It is only a positional prior for
+the bubble grid: it decides which letters are worth putting near the focus.
+"""
+
+from __future__ import annotations
+
+import math
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterable
+
+DEFAULT_DICT = Path(__file__).resolve().parents[2] / "rime" / "data" / "luna_pinyin.dict.yaml"
+
+# English fallback: roughly the letter frequencies of everyday English text.
+_ENGLISH = {
+    "e": 12.7, "t": 9.1, "a": 8.2, "o": 7.5, "i": 7.0, "n": 6.7,
+    "s": 6.3, "h": 6.1, "r": 6.0, "d": 4.3, "l": 4.0, "c": 2.8,
+    "u": 2.8, "m": 2.4, "w": 2.4, "f": 2.2, "g": 2.0, "y": 2.0,
+    "p": 1.9, "b": 1.5, "v": 1.0, "k": 0.8, "j": 0.15, "x": 0.15,
+    "q": 0.10, "z": 0.07,
+}
+
+
+def _smooth(dist: dict[str, float], base: dict[str, float], weight: float = 0.08) -> dict[str, float]:
+    """Blend a sparse empirical distribution with a base distribution."""
+    total = sum(dist.values())
+    if total <= 0:
+        return dict(base)
+    return {k: dist.get(k, 0.0) / total * (1 - weight) + base.get(k, 0.0) * weight for k in base}
+
+
+@dataclass
+class PinyinLetterModel:
+    """Prefix -> next-letter distribution, trained from a Rime dictionary."""
+
+    counts: dict[str, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
+    syllables: set[str] = field(default_factory=set)
+    max_depth: int = 0
+
+    @classmethod
+    def from_dict(cls, path: Path = DEFAULT_DICT) -> "PinyinLetterModel":
+        model = cls()
+        if not path.exists():
+            return model
+
+        for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not raw or raw.startswith("#") or "\t" not in raw:
+                continue
+            parts = raw.split("\t")
+            if len(parts) < 2:
+                continue
+            code = parts[1].strip()
+            if not code:
+                continue
+            # Third column is the pronunciation probability ("99.93%").
+            weight = 1.0
+            if len(parts) >= 3:
+                token = parts[2].strip().rstrip("%")
+                try:
+                    weight = max(float(token) / 100.0, 0.01)
+                except ValueError:
+                    weight = 1.0
+
+            tokens = code.replace("'", " ").split()
+            model.syllables.update(t for t in tokens if t.isalpha())
+            joined = "".join(tokens)
+            model.max_depth = max(model.max_depth, len(joined))
+            for i, ch in enumerate(joined):
+                if ch.isalpha():
+                    model.counts[joined[:i]][ch.lower()] += weight
+
+        return model
+
+    def next_probs(self, prefix: str) -> dict[str, float]:
+        """Distribution over ``a``..``z`` after ``prefix``."""
+        prefix = "".join(ch for ch in prefix.lower() if ch.isalpha())
+        base = {ch: v / 100.0 for ch, v in _ENGLISH.items()}
+        counter = self.counts.get(prefix)
+        if not counter:
+            # Back off to the longest known suffix, so a typo does not flatten
+            # the whole keyboard.
+            for cut in range(1, min(len(prefix), self.max_depth) + 1):
+                counter = self.counts.get(prefix[cut:])
+                if counter:
+                    break
+        if not counter:
+            return _smooth(base, base, 0.0)
+
+        total = sum(counter.values())
+        empirical = {ch: counter.get(ch, 0) / total for ch in base}
+        return _smooth(empirical, base)
+
+    def is_complete_syllable(self, prefix: str) -> bool:
+        return prefix.lower() in self.syllables
+
+    def syllable_prefix(self, prefix: str) -> bool:
+        """True if ``prefix`` is the start of at least one known syllable."""
+        prefix = prefix.lower()
+        if not prefix:
+            return True
+        return any(s.startswith(prefix) for s in self.syllables)
+
+    def log_prob(self, prefix: str, ch: str) -> float:
+        return math.log(max(self.next_probs(prefix).get(ch, 0.0), 1e-9))

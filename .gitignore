@@ -1,0 +1,23 @@
+# Third-party / large assets (kept locally, not in git)
+/models/
+/rime/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+
+# Node
+node_modules/
+dist/
+.vite/
+
+# Logs / generated data
+*.log
+/proto/metrics.jsonl
+/proto/.cache/
+
+# OS
+.DS_Store
+Thumbs.db

@@ -1,0 +1,151 @@
+"""Integration tests: five-key navigation over the live RIME session."""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+BACKEND = Path(__file__).resolve().parents[1] / "backend"
+sys.path.insert(0, str(BACKEND))
+
+from engine import InputEngine  # noqa: E402
+from layout import cell_xy  # noqa: E402
+from pinyin_model import PinyinLetterModel  # noqa: E402
+from rime_bridge import RimeBridge  # noqa: E402
+from setup_user_proto import setup_user_proto  # noqa: E402
+
+
+def find(engine: InputEngine, action_id: str) -> int:
+    for i, action in enumerate(engine.cells):
+        if action.id == action_id:
+            return i
+    raise AssertionError(f"{action_id} not on grid: {[a.id for a in engine.cells]}")
+
+
+def tap(engine: InputEngine, action_id: str) -> None:
+    """Click a bubble by id (mouse path); keeps tests independent of geometry."""
+    engine.click(find(engine, action_id))
+
+
+class TestEngine(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        setup_user_proto()
+        cls.model = PinyinLetterModel.from_dict()
+        cls.bridge = RimeBridge()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.bridge.finalize()
+
+    def setUp(self) -> None:
+        self.sid = self.bridge.create_session()
+        self.engine = InputEngine(self.bridge, self.sid, self.model)
+
+    def tearDown(self) -> None:
+        self.bridge.destroy_session(self.sid)
+
+    def test_initial_state(self) -> None:
+        snap = self.engine.snapshot()
+        self.assertEqual(len(snap["cells"]), 40)
+        self.assertEqual(snap["mode"], "chinese")
+        self.assertEqual(snap["layer"], "letters")
+        self.assertFalse(snap["preedit"])
+        focus = snap["focus"]
+        self.assertGreaterEqual(focus, 0)
+        self.assertLess(focus, 40)
+
+    def test_arrows_stay_inside_grid(self) -> None:
+        for direction in ("up", "left", "up", "left", "up", "left", "left"):
+            self.engine.key(direction)
+        self.assertEqual(cell_xy(self.engine.focus), (0, 0))
+        self.engine.key("up")
+        self.engine.key("left")
+        self.assertEqual(self.engine.focus, 0)
+
+        for direction in ("down", "right", "down", "right", "down", "right", "down", "right"):
+            self.engine.key(direction)
+        row, col = cell_xy(self.engine.focus)
+        self.assertLessEqual(row, 4)
+        self.assertLessEqual(col, 7)
+
+    def test_type_pinyin_and_commit_candidate(self) -> None:
+        for ch in "nihao":
+            tap(self.engine, f"letter:{ch}")
+        self.assertTrue(self.engine.preedit)
+        self.assertTrue(self.engine.candidates)
+        top = self.engine.candidates[0].text
+        self.assertEqual(self.engine.cells[self.engine.focus].kind, "candidate")
+        self.engine.key("enter")
+        self.assertEqual(self.engine.committed, top)
+        self.assertFalse(self.engine.preedit)
+
+    def test_commit_produces_associations(self) -> None:
+        tap(self.engine, "letter:n")
+        tap(self.engine, "letter:i")
+        tap(self.engine, "letter:h")
+        tap(self.engine, "letter:a")
+        tap(self.engine, "letter:o")
+        self.engine.key("enter")
+        self.assertTrue(self.engine.committed)
+        self.assertTrue(self.engine.predictions, "predict db should offer next words")
+        kinds = {a.kind for a in self.engine.cells}
+        self.assertIn("association", kinds)
+
+    def test_expansion_steps(self) -> None:
+        for ch in "shi":
+            tap(self.engine, f"letter:{ch}")
+        self.assertGreater(self.engine.candidate_count, 20)
+        for expected in (10, 16, 22):
+            tap(self.engine, "fn:expand")
+            self.assertEqual(self.engine.reveal, expected)
+        self.assertIsNotNone(
+            next((a for a in self.engine.cells if a.id == "fn:fullpage"), None)
+        )
+
+    def test_fullpage_and_collapse(self) -> None:
+        for ch in "shi":
+            tap(self.engine, f"letter:{ch}")
+        for _ in range(3):
+            tap(self.engine, "fn:expand")
+        tap(self.engine, "fn:fullpage")
+        self.assertTrue(self.engine.fullpage)
+        self.assertEqual(self.engine.focus, 0)
+        self.assertEqual(sum(1 for a in self.engine.cells if a.kind == "candidate"), 38)
+        tap(self.engine, "fn:collapse")
+        self.assertFalse(self.engine.fullpage)
+        self.assertTrue(self.engine.preedit)
+        self.assertTrue(any(a.kind == "letter" for a in self.engine.cells))
+
+    def test_layer_switch_and_digit_insert(self) -> None:
+        tap(self.engine, "fn:digits")
+        self.assertEqual(self.engine.layer, "digits")
+        tap(self.engine, "dig:1")
+        self.assertEqual(self.engine.committed, "1")
+        tap(self.engine, "fn:letters")
+        self.assertEqual(self.engine.layer, "letters")
+
+    def test_english_mode(self) -> None:
+        tap(self.engine, "fn:mode")
+        self.assertEqual(self.engine.mode, "english")
+        tap(self.engine, "letter:h")
+        tap(self.engine, "letter:i")
+        self.assertEqual(self.engine.committed, "hi")
+        tap(self.engine, "fn:shift")
+        tap(self.engine, "letter:a")
+        self.assertEqual(self.engine.committed, "hiA")
+
+    def test_backspace(self) -> None:
+        tap(self.engine, "letter:n")
+        self.assertEqual(self.engine.preedit, "n")
+        tap(self.engine, "fn:backspace")
+        self.assertEqual(self.engine.preedit, "")
+        tap(self.engine, "fn:mode")
+        tap(self.engine, "letter:a")
+        tap(self.engine, "fn:backspace")
+        self.assertEqual(self.engine.committed, "")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
