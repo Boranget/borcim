@@ -29,6 +29,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from engine import InputEngine
+from phrases import CompletionStore
 from pinyin_model import PinyinLetterModel
 from rime_bridge import RimeBridge
 from setup_user_proto import setup_user_proto
@@ -54,6 +55,7 @@ app.add_middleware(
 
 _bridge: RimeBridge | None = None
 _model: PinyinLetterModel | None = None
+_store: CompletionStore | None = None
 _init_lock = threading.Lock()
 METRICS = BACKEND.parent / "metrics.jsonl"
 
@@ -67,15 +69,17 @@ def _log_metric(record: dict) -> None:
         pass
 
 
-def helpers() -> tuple[RimeBridge, PinyinLetterModel]:
-    global _bridge, _model
+def helpers() -> tuple[RimeBridge, PinyinLetterModel, CompletionStore]:
+    global _bridge, _model, _store
     with _init_lock:
         if _bridge is None:
             setup_user_proto()
             _bridge = RimeBridge()
         if _model is None:
             _model = PinyinLetterModel.from_dict()
-    return _bridge, _model
+        if _store is None:
+            _store = CompletionStore()
+    return _bridge, _model, _store
 
 
 @app.get("/api/health")
@@ -92,14 +96,17 @@ def health() -> dict:
 @app.websocket("/ws")
 async def websocket(ws: WebSocket) -> None:
     await ws.accept()
-    bridge, model = helpers()
+    bridge, model, store = helpers()
     sid = bridge.create_session()
-    engine = InputEngine(bridge, sid, model)
+    engine = InputEngine(bridge, sid, model, store=store)
 
     started = time.perf_counter()
     arrows = 0
     keys = 0
     commits = 0
+    completions = 0
+    total_arrows = 0
+    total_keys = 0
     try:
         await ws.send_json(engine.snapshot())
         while True:
@@ -108,11 +115,14 @@ async def websocket(ws: WebSocket) -> None:
             if kind == "key":
                 name = str(msg.get("key", ""))
                 keys += 1
+                total_keys += 1
                 if name in {"up", "down", "left", "right"}:
                     arrows += 1
+                    total_arrows += 1
                 engine.key(name)
             elif kind == "click":
                 keys += 1
+                total_keys += 1
                 engine.click(int(msg.get("cell", -1)))
             else:
                 await ws.send_json({"error": f"unknown message: {kind}"})
@@ -120,15 +130,22 @@ async def websocket(ws: WebSocket) -> None:
 
             snapshot = engine.snapshot()
             event = snapshot.get("event")
-            if event and event.get("kind") == "commit":
-                commits += 1
+            if event and event.get("kind") in {"commit", "complete"}:
+                if event.get("kind") == "complete":
+                    completions += 1
+                else:
+                    commits += 1
                 _log_metric(
                     {
                         "ts": round(time.time(), 3),
+                        "event": event.get("kind", ""),
                         "text": event.get("text", ""),
                         "arrows": arrows,
                         "keys": keys,
                         "commit": commits,
+                        "completion": completions,
+                        "total_arrows": total_arrows,
+                        "total_keys": total_keys,
                         "elapsed_ms": round((time.perf_counter() - started) * 1000),
                     }
                 )

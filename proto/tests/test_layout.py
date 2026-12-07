@@ -39,6 +39,30 @@ class TestLayout(unittest.TestCase):
         self.assertLessEqual(distance(positions[ranked[0].id], self.focus), 0)
         self.assertLessEqual(distance(positions[ranked[1].id], self.focus), 2)
 
+    def test_top_four_actions_are_in_the_ring(self) -> None:
+        # The four cells around the focus are the only one-arrow choices.
+        # They must belong to the four most likely actions, not to a stable
+        # function key with a strong positional prior.
+        cells = fill_grid(self.actions, self.focus)
+        positions = {a.id: i for i, a in enumerate(cells)}
+        ranked = sorted(self.actions, key=lambda a: a.p, reverse=True)
+        for action in ranked[:4]:
+            self.assertLessEqual(distance(positions[action.id], self.focus), 1)
+
+    def test_near_action_keeps_a_ring_cell(self) -> None:
+        # While composing, candidates have much larger p than the next letter;
+        # the letter marked ``near`` must still stay one arrow away.
+        actions = [
+            Action(id="cand:0", kind="candidate", label="米", p=0.9),
+            Action(id="cand:1", kind="candidate", label="密", p=0.8),
+            Action(id="cand:2", kind="candidate", label="迷", p=0.7),
+            Action(id="cand:3", kind="candidate", label="谜", p=0.6),
+            Action(id="letter:n", kind="letter", label="n", p=0.1, near=True),
+        ]
+        cells = fill_grid(actions, self.focus)
+        position = next(i for i, a in enumerate(cells) if a.id == "letter:n")
+        self.assertEqual(distance(position, self.focus), 1)
+
     def test_low_probability_action_is_stable(self) -> None:
         fn = Action(id="fn:mode", kind="function", label="中", p=0.01, prior=(0, 0))
         actions = self.actions + [fn]

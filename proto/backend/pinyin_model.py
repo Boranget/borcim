@@ -64,6 +64,14 @@ class PinyinLetterModel:
     counts: dict[str, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
     syllables: set[str] = field(default_factory=set)
     max_depth: int = 0
+    # First letter of a word/syllable.  This is the distribution the keyboard
+    # needs after a commit, when the preedit is empty; ``next_probs("")`` used
+    # to fall back to English letter frequencies, which ranked w/m/t/x far
+    # from the focus even though they are common pinyin initials.
+    starts: Counter[str] = field(default_factory=Counter)
+    # Character -> pinyin initial, for turning RIME's word predictions into a
+    # context-aware first-letter boost.
+    initials: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, path: Path = DEFAULT_DICT) -> "PinyinLetterModel":
@@ -77,6 +85,7 @@ class PinyinLetterModel:
             parts = raw.split("\t")
             if len(parts) < 2:
                 continue
+            text = parts[0].strip()
             code = parts[1].strip()
             if not code:
                 continue
@@ -91,6 +100,10 @@ class PinyinLetterModel:
 
             tokens = code.replace("'", " ").split()
             model.syllables.update(t for t in tokens if t.isalpha())
+            if tokens and tokens[0].isalpha():
+                model.starts[tokens[0][0].lower()] += weight
+                if text and text[0] not in model.initials:
+                    model.initials[text[0]] = tokens[0][0].lower()
             joined = "".join(tokens)
             model.max_depth = max(model.max_depth, len(joined))
             for i, ch in enumerate(joined):
@@ -129,6 +142,21 @@ class PinyinLetterModel:
             return _smooth(base, base, 0.0)
         empirical = {ch: counter.get(ch, 0) / total for ch in base}
         return _smooth(empirical, base)
+
+    def start_probs(self) -> dict[str, float]:
+        """Distribution over the first letter of a new word."""
+        base = {ch: v / 100.0 for ch, v in _ENGLISH.items()}
+        total = sum(self.starts.values())
+        if total <= 0:
+            return dict(base)
+        empirical = {ch: self.starts.get(ch, 0) / total for ch in base}
+        return _smooth(empirical, base, 0.04)
+
+    def initial_of(self, text: str) -> Optional[str]:
+        """Pinyin initial of the first character, or None if unknown."""
+        if not text:
+            return None
+        return self.initials.get(text[0])
 
     def stop_prob(self, prefix: str) -> float:
         """Probability that the word ends with ``prefix`` instead of continuing."""

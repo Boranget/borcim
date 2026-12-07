@@ -1,6 +1,14 @@
 import "./style.css";
 
-type Kind = "letter" | "digit" | "symbol" | "candidate" | "association" | "function" | "inert";
+type Kind =
+  | "letter"
+  | "digit"
+  | "symbol"
+  | "candidate"
+  | "association"
+  | "completion"
+  | "function"
+  | "inert";
 
 interface Cell {
   id: string;
@@ -17,6 +25,7 @@ interface Snapshot {
   cells: Cell[];
   focus: number;
   committed: string;
+  cursor: number;
   preedit: string;
   mode: "chinese" | "english";
   layer: "letters" | "digits" | "symbols";
@@ -25,6 +34,7 @@ interface Snapshot {
   fullpage: boolean;
   candidate_count: number;
   prediction_count: number;
+  completion_count: number;
   event: { kind: string; text: string; message: string } | null;
 }
 
@@ -92,6 +102,7 @@ const FONT_CAP: Record<string, number> = {
   function: 23,
   candidate: 36,
   association: 32,
+  completion: 30,
 };
 
 function textUnits(text: string): number {
@@ -183,7 +194,15 @@ function toast(text: string) {
 function render(state: Snapshot) {
   const committed = state.committed;
   if (committed) {
-    committedEl.textContent = committed;
+    const cursor = Math.max(0, Math.min(committed.length, state.cursor ?? committed.length));
+    if (cursor < committed.length) {
+      committedEl.innerHTML =
+        escapeHtml(committed.slice(0, cursor)) +
+        `<b class="caret inline"></b>` +
+        escapeHtml(committed.slice(cursor));
+    } else {
+      committedEl.textContent = committed;
+    }
   } else {
     committedEl.innerHTML = `<span class="placeholder">输入文字…</span>`;
   }
@@ -203,11 +222,13 @@ function render(state: Snapshot) {
       : state.prediction_count
         ? `联想 ${state.prediction_count}`
         : "";
+  const completions = state.completion_count ? `补全 ${state.completion_count}` : "";
   statusEl.innerHTML = `
     <span class="chip mode-${state.mode}">${modeLabel}</span>
     <span class="chip">${layerLabel}</span>
     ${state.shift ? `<span class="chip">ABC</span>` : ""}
     ${counts ? `<span class="chip accent">${counts}</span>` : ""}
+    ${completions ? `<span class="chip complete">${completions}</span>` : ""}
     ${state.fullpage ? `<span class="chip accent">全页</span>` : ""}
   `;
 

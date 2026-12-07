@@ -23,12 +23,19 @@ from layout import CELLS, Action, cell_index, fill_grid, neighbour
 from rime_bridge import Context, RimeBridge
 from rime_bridge import XK_BackSpace, XK_Page_Down, XK_Page_Up, XK_space
 from pinyin_model import PinyinLetterModel
+from phrases import CompletionStore, Suggestion
 
 import math
 
 RING_K = 4
 REVEAL_STEPS = (4, 10, 16, 22)
 HOME = cell_index(2, 4)
+COMPLETION_K = 3
+
+# Function keys whose next press is usually "the same key again": deleting a
+# run of characters, revealing more candidates.  After one press they are
+# pinned to the focus cell so Enter can repeat them without an arrow.
+STICKY_FUNCTIONS = {"backspace", "expand"}
 
 # Basic punctuation always available on the letter layer.
 PUNCTUATION = [
@@ -77,13 +84,23 @@ class InputEngine:
         bridge: RimeBridge,
         sid: int,
         model: PinyinLetterModel,
+        store: Optional[CompletionStore] = None,
         home: int = HOME,
+        text: str = "",
+        cursor: Optional[int] = None,
     ) -> None:
         self.bridge = bridge
         self.sid = sid
         self.model = model
+        self.store = store
 
-        self.committed = ""
+        # The host text field, not just this session: Android passes the text
+        # around the caret via InputConnection, so completion works on the
+        # whole sentence rather than on the words typed here.
+        self.committed = text
+        self.cursor = len(text) if cursor is None else max(0, min(len(text), cursor))
+        self.completions: list[Suggestion] = []
+
         self.preedit = ""
         self.mode = "chinese"  # chinese | english
         self.layer = "letters"  # letters | digits | symbols
@@ -93,6 +110,7 @@ class InputEngine:
         self.fullpage = False
         self.focus = home
         self._pre_fullpage_focus = home
+        self._sticky_action: Optional[str] = None
 
         self.candidates: list = []
         self.predictions: list = []
@@ -121,6 +139,26 @@ class InputEngine:
             self.predictions = list(ctx.candidates)
         self.candidate_count = len(self.candidates)
         self.prediction_count = len(self.predictions)
+        self.completions = self._suggest_completions()
+
+    def set_context(self, text: str, cursor: Optional[int] = None) -> None:
+        """Replace the host text field (used by the Android IME bridge)."""
+        self.committed = text
+        self.cursor = len(text) if cursor is None else max(0, min(len(text), cursor))
+        self._refresh()
+        self._reflow()
+
+    def _suggest_completions(self) -> list[Suggestion]:
+        if (
+            not self.store
+            or self.preedit
+            or self.mode != "chinese"
+            or self.layer != "letters"
+        ):
+            return []
+        before = self.committed[: self.cursor]
+        after = self.committed[self.cursor :]
+        return self.store.suggest(before, after, COMPLETION_K)
 
     @property
     def source(self) -> list:
@@ -144,11 +182,33 @@ class InputEngine:
                 for ch in "tiashw":
                     probs[ch] = probs.get(ch, 0.0) * 1.35
             return _normalise(probs, 0.85)
+        if not self.preedit:
+            # Starting a new word: pinyin initials, not English letter
+            # frequency, and RIME's word predictions give a context boost.
+            probs = self.model.start_probs()
+            return _normalise(self._boost_predicted_initials(probs), 0.92)
         # The continuation mass is 1 - P(word ends here). A complete word like
         # "zhonghua" leaves only a fraction for further letters, so its top
         # candidate outranks a speculative next letter and Enter commits.
         mass = max(0.08, 1.0 - self.model.stop_prob(self.preedit))
         return _normalise(self.model.next_probs(self.preedit), mass)
+
+    def _boost_predicted_initials(self, probs: dict[str, float]) -> dict[str, float]:
+        """Nudge the first-letter distribution toward RIME's predicted words."""
+        if not self.predictions:
+            return probs
+        boost: dict[str, float] = {}
+        for i, cand in enumerate(self.predictions[:8]):
+            initial = self.model.initial_of(cand.text)
+            if initial:
+                boost[initial] = boost.get(initial, 0.0) + math.exp(-i / 3.0)
+        total = sum(boost.values())
+        if total <= 0:
+            return probs
+        mixed = dict(probs)
+        for ch, value in boost.items():
+            mixed[ch] = mixed.get(ch, 0.0) + 0.45 * value / total
+        return mixed
 
     def _source_actions(self, total_p: float) -> list[Action]:
         items = self.source
@@ -175,6 +235,21 @@ class InputEngine:
                     value=text,
                     hint=hint,
                     index=i,
+                )
+            )
+        return out
+
+    def _completion_actions(self) -> list[Action]:
+        out: list[Action] = []
+        for i, suggestion in enumerate(self.completions):
+            out.append(
+                Action(
+                    id=f"comp:{i}",
+                    kind="completion",
+                    label=suggestion.label,
+                    p=suggestion.p,
+                    value=suggestion.text,
+                    hint=suggestion.source,
                 )
             )
         return out
@@ -241,6 +316,10 @@ class InputEngine:
                     value=ch,
                 )
             )
+        if self.preedit:
+            # Continuing the syllable is a one-arrow action even when three
+            # candidates would otherwise take every cell in the ring.
+            max(out, key=lambda a: a.p).near = True
         return out
 
     def _digit_actions(self) -> list[Action]:
@@ -298,8 +377,20 @@ class InputEngine:
         # reserve cells. The layer's own keys (26 letters / digits / symbols)
         # come next, so the ring keeps every letter reachable; punctuation only
         # fills what is left.
+        completions = self._completion_actions()
         source = self._source_actions(total)
-        essential = functions + source
+        if completions:
+            # RIME and the phrase library often propose the same word; the
+            # contextual one is more confident, so do not show it twice.
+            labels = {a.label for a in completions}
+            source = [a for a in source if a.label not in labels]
+        # In the ring, all 26 letters stay reachable: suggestions yield before
+        # letters do.  An explicit 展开 means the user wants the suggestions,
+        # so the cap does not apply there.
+        if self.reveal == RING_K:
+            max_source = max(0, CELLS - len(functions) - len(completions) - 26)
+            source = source[:max_source]
+        essential = functions + completions + source
         room = max(0, CELLS - len(essential))
         letters.sort(key=lambda a: a.p, reverse=True)
         primary = letters[:room]
@@ -363,8 +454,19 @@ class InputEngine:
         if self.fullpage:
             self.cells = self._fullpage_actions()
             self.focus = min(self.focus, CELLS - 1)
+            self._sticky_action = None
         else:
-            self.cells = fill_grid(self._build_actions(), self.focus, previous)
+            actions = self._build_actions()
+            pin = self._sticky_action
+            if pin and not any(a.id == pin for a in actions):
+                # 展开 runs out of steps and becomes 全部; keep the focus on
+                # the same behaviour instead of dropping it onto a letter.
+                if pin == "fn:expand" and any(a.id == "fn:fullpage" for a in actions):
+                    pin = "fn:fullpage"
+                else:
+                    pin = None
+            self._sticky_action = pin
+            self.cells = fill_grid(actions, self.focus, previous, pin=pin)
         self._positions = {a.id: i for i, a in enumerate(self.cells) if not a.inert}
 
     # ------------------------------------------------------------------
@@ -374,6 +476,8 @@ class InputEngine:
     def key(self, name: str) -> None:
         self.last_event = None
         if name in ("up", "down", "left", "right"):
+            # Moving away is an explicit choice to leave a repeatable key.
+            self._sticky_action = None
             self.focus = neighbour(self.focus, name)
             return
         if name == "enter":
@@ -400,10 +504,15 @@ class InputEngine:
     def _activate(self) -> None:
         action = self.cells[self.focus]
         self.last_event = None
+        # A new activation decides for itself whether it stays pinned; the
+        # previous sticky key only survives if it is the one pressed again.
+        self._sticky_action = None
         if action.inert:
             return
         if action.kind in ("candidate", "association"):
             self._select(action.index)
+        elif action.kind == "completion":
+            self._accept_completion(action.value)
         elif action.kind == "letter":
             self._type_letter(action.value)
         elif action.kind in ("digit", "symbol"):
@@ -419,13 +528,21 @@ class InputEngine:
     # primitive actions
     # ------------------------------------------------------------------
 
+    def _insert_text(self, text: str) -> None:
+        if not text:
+            return
+        self.committed = (
+            self.committed[: self.cursor] + text + self.committed[self.cursor :]
+        )
+        self.cursor += len(text)
+
     def _commit_preedit(self) -> None:
         if not self.preedit:
             return
         self.bridge.commit_composition(self.sid)
         text = self.bridge.get_commit(self.sid)
         if text:
-            self.committed += text
+            self._insert_text(text)
         self._refresh()
 
     def _type_letter(self, ch: str) -> None:
@@ -434,18 +551,21 @@ class InputEngine:
         self.reveal = RING_K
         self.fullpage = False
         if self.mode == "english":
-            self.committed += ch.upper() if self.shift else ch
+            self._insert_text(ch.upper() if self.shift else ch)
             self._refresh()
             return
         self.bridge.process_key(self.sid, ord(ch.lower()))
         commit = self.bridge.get_commit(self.sid)
         if commit:
-            self.committed += commit
+            self._insert_text(commit)
         self._refresh()
 
     def _insert(self, text: str) -> None:
         self._commit_preedit()
-        self.committed += text
+        if text in "\n。！？":
+            # Learn the sentence before appending its terminator.
+            self._record_sentence()
+        self._insert_text(text)
         self.reveal = RING_K
         self.fullpage = False
         self._refresh()
@@ -456,11 +576,32 @@ class InputEngine:
         if self.bridge.select_candidate(self.sid, index):
             text = self.bridge.get_commit(self.sid)
             if text:
-                self.committed += text
+                self._insert_text(text)
                 self.last_event = Event("commit", text)
         self.reveal = RING_K
         self.fullpage = False
         self._refresh()
+
+    def _accept_completion(self, text: str) -> None:
+        self._insert_text(text)
+        self._record_sentence()
+        self.last_event = Event("complete", text)
+        self.reveal = RING_K
+        self.fullpage = False
+        self._refresh()
+
+    def _record_sentence(self) -> None:
+        """Learn the sentence ending at the cursor, for next time."""
+        if not self.store:
+            return
+        tail = self.committed[: self.cursor]
+        for separator in ("\n", "。", "！", "？"):
+            cut = tail.rfind(separator)
+            if cut >= 0:
+                tail = tail[cut + 1 :]
+        tail = tail.strip()
+        if 2 <= len(tail) <= 80:
+            self.store.record(tail)
 
     def _run_function(self, name: str) -> None:
         if name == "mode":
@@ -475,8 +616,11 @@ class InputEngine:
                 self.bridge.process_key(self.sid, XK_BackSpace)
                 self._refresh()
             else:
-                if self.committed:
-                    self.committed = self.committed[:-1]
+                if self.cursor > 0:
+                    self.committed = (
+                        self.committed[: self.cursor - 1] + self.committed[self.cursor :]
+                    )
+                    self.cursor -= 1
                 self.bridge.clear_composition(self.sid)
                 self._refresh()
         elif name == "space":
@@ -484,16 +628,17 @@ class InputEngine:
                 self.bridge.process_key(self.sid, XK_space)
                 commit = self.bridge.get_commit(self.sid)
                 if commit:
-                    self.committed += commit
+                    self._insert_text(commit)
                     self.last_event = Event("commit", commit)
                 self.reveal = RING_K
                 self.fullpage = False
                 self._refresh()
             else:
-                self.committed += " "
+                self._insert_text(" ")
         elif name == "enter":
             self._commit_preedit()
-            self.committed += "\n"
+            self._record_sentence()
+            self._insert_text("\n")
             self.reveal = RING_K
             self.fullpage = False
         elif name == "digits":
@@ -537,6 +682,12 @@ class InputEngine:
             self.fullpage = True
             self.focus = 0
 
+        if name in STICKY_FUNCTIONS:
+            if name == "backspace" and not self.preedit and self.cursor == 0:
+                self._sticky_action = None
+            else:
+                self._sticky_action = f"fn:{name}"
+
     # ------------------------------------------------------------------
     # serialisation
     # ------------------------------------------------------------------
@@ -551,6 +702,7 @@ class InputEngine:
             "cells": cells,
             "focus": self.focus,
             "committed": self.committed,
+            "cursor": self.cursor,
             "preedit": self.preedit,
             "mode": self.mode,
             "layer": self.layer,
@@ -559,5 +711,6 @@ class InputEngine:
             "fullpage": self.fullpage,
             "candidate_count": self.candidate_count,
             "prediction_count": self.prediction_count,
+            "completion_count": len(self.completions),
             "event": self.last_event.to_dict() if self.last_event else None,
         }

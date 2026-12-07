@@ -124,6 +124,12 @@ body {
   border-color: rgba(96, 165, 250, 0.34);
 }
 
+.chip.complete {
+  color: #d1fae5;
+  border-color: rgba(52, 211, 153, 0.32);
+  background: rgba(52, 211, 153, 0.09);
+}
+
 /* --------------------------------------------------------------- stage */
 
 .stage {
@@ -185,6 +191,13 @@ body {
   border-radius: 2px;
   background: var(--focus);
   animation: blink 1.05s step-end infinite;
+}
+
+.caret.inline {
+  display: inline-block;
+  height: 1em;
+  margin: 0 1px;
+  vertical-align: -0.12em;
 }
 
 /* --------------------------------------------------------------- grid */
@@ -348,6 +361,20 @@ body {
 }
 .kind-association .label {
   color: #eed9ff;
+}
+
+.kind-completion {
+  --tint: rgba(52, 211, 153, 0.72);
+  border-color: rgba(52, 211, 153, 0.24);
+  background:
+    linear-gradient(180deg, rgba(52, 211, 153, 0.1), transparent 55%),
+    rgba(12, 34, 28, 0.55);
+}
+.kind-completion .label {
+  color: #d1fae5;
+}
+.kind-completion .sub {
+  color: rgba(167, 243, 208, 0.55);
 }
 
 .kind-function {

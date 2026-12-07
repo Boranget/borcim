@@ -43,6 +43,11 @@ class Action:
     index: int = -1
     prior: Optional[tuple[int, int]] = None
     inert: bool = False
+    # Keep this action in one of the four cells around the focus even if three
+    # candidates have higher p.  The engine marks the best next letter while
+    # composing; otherwise candidates can occupy the whole ring and continuing
+    # a syllable costs two or three arrows.
+    near: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -133,12 +138,18 @@ def fill_grid(
     actions: Iterable[Action],
     focus: int,
     previous: Optional[dict[str, int]] = None,
+    pin: Optional[str] = None,
 ) -> list[Action]:
     """Return a 40-element cell list, or raise if there are too many actions.
 
     The highest-probability action is forced into the focus cell. Pressing
     Enter is then always the cheapest way to take the single most likely next
     step; the remaining 39 actions compete for the other cells.
+
+    ``pin`` names an action that must stay in the focus cell instead, even if
+    it is not the most likely one.  The engine uses it after a repeatable
+    function key (backspace, expand): the key keeps its cell and the user can
+    press Enter again without hunting for it.
     """
     actions = list(actions)
     if len(actions) > CELLS:
@@ -149,49 +160,85 @@ def fill_grid(
     ]
     previous = previous or {}
 
+    pinned = next((a for a in actions if pin and a.id == pin and not a.inert), None)
     best: Optional[Action] = None
     for action in actions:
         if not action.inert and (best is None or action.p > best.p):
             best = action
 
-    if best is None:
+    chosen = pinned or best
+    if chosen is None:
         forced = []
         rest = actions
         rest_cells = list(range(CELLS))
     else:
-        forced = [(best, focus)]
-        rest = [a for a in actions if a is not best]
+        forced = [(chosen, focus)]
+        rest = [a for a in actions if a is not chosen]
         rest_cells = [c for c in range(CELLS) if c != focus]
 
+    def cell_cost(action: Action, cell: int, ai: int = 0) -> float:
+        p = max(0.0, min(1.0, action.p))
+        d = distance(cell, focus)
+        disp = 0
+        old = previous.get(action.id)
+        if old is not None:
+            disp = distance(cell, old)
+        prior = 0
+        if action.prior is not None:
+            prior = distance(cell, cell_index(*action.prior))
+        # Letters/digits/symbols are expected to reorder by probability.
+        # Giving them the stability term made zero-probability letters hold
+        # the four cells around the focus, pushing the actual best candidates
+        # two arrows away.  Functions and suggestions keep it.
+        keeps_position = action.kind not in ("letter", "digit", "symbol")
+        # Tiny deterministic tie-break: keeps re-layouts stable.
+        eps = (ai * 37 + cell * 11) * 1e-7
+        return (
+            W_PROX * p * d
+            + (W_STAB * (1.0 - p) ** 3 * disp if keeps_position else 0.0)
+            + W_PRIOR * prior
+            + eps
+        )
+
+    # The four cells around the focus are the only ones that cost a single
+    # arrow.  Reserve them for the four most likely actions, assigned among
+    # themselves by the same cost.  Without this a low-probability function
+    # key with a strong prior could sit next to the focus while a top
+    # candidate was two arrows away.
+    ring_cells = [c for c in ring(focus) if c in rest_cells]
+    ranked = sorted(
+        (a for a in rest if not a.inert), key=lambda a: a.p, reverse=True
+    )
+    ring_must = [a for a in ranked if a.near][: len(ring_cells)]
+    promote = ring_must + [
+        a for a in ranked if not a.near
+    ][: len(ring_cells) - len(ring_must)]
+    ring_forced: list[tuple[Action, int]] = []
+    if ring_cells and len(promote) == len(ring_cells):
+        matrix = [
+            [cell_cost(action, cell, i) for cell in ring_cells]
+            for i, action in enumerate(promote)
+        ]
+        for i, slot in enumerate(_hungarian(matrix)):
+            ring_forced.append((promote[i], ring_cells[slot]))
+        promoted = {id(a) for a in promote}
+        used = set(ring_cells)
+        rest = [a for a in rest if id(a) not in promoted]
+        rest_cells = [c for c in rest_cells if c not in used]
+
     def solve(subset: list[Action], cells: list[int]) -> list[int]:
-        cost: list[list[float]] = []
-        for ai, action in enumerate(subset):
-            p = max(0.0, min(1.0, action.p))
-            row: list[float] = []
-            for cell in cells:
-                d = distance(cell, focus)
-                disp = 0
-                old = previous.get(action.id)
-                if old is not None:
-                    disp = distance(cell, old)
-                prior = 0
-                if action.prior is not None:
-                    prior = distance(cell, cell_index(*action.prior))
-                # Tiny deterministic tie-break: keeps re-layouts stable.
-                eps = (ai * 37 + cell * 11) * 1e-7
-                row.append(
-                    W_PROX * p * d
-                    + W_STAB * (1.0 - p) ** 3 * disp
-                    + W_PRIOR * prior
-                    + eps
-                )
-            cost.append(row)
+        cost = [
+            [cell_cost(action, cell, ai) for cell in cells]
+            for ai, action in enumerate(subset)
+        ]
         return _hungarian(cost)
 
     assignment = solve(rest, rest_cells)
 
     cells: list[Action] = [actions[0]] * CELLS  # placeholder, overwritten
     for action, cell in forced:
+        cells[cell] = action
+    for action, cell in ring_forced:
         cells[cell] = action
     for action, cell in zip(rest, assignment):
         cells[rest_cells[cell]] = action

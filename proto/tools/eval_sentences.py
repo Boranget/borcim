@@ -1,0 +1,254 @@
+"""Measure how expensive it is to type real sentences with five keys.
+
+The simulated user knows what they want to type and can read the grid:
+
+* if a completion bubble continues the target it is accepted;
+* otherwise the next character is typed by pinyin: navigate to each letter,
+  Enter, then choose the candidate that matches the character.
+
+Both variants use arrow keys + Enter only.  ``--baseline`` disables the phrase
+completion store so the two costs can be compared.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from collections import deque
+from pathlib import Path
+
+BACKEND = Path(__file__).resolve().parents[1] / "backend"
+sys.path.insert(0, str(BACKEND))
+
+from engine import InputEngine  # noqa: E402
+from layout import neighbour  # noqa: E402
+from phrases import CompletionStore  # noqa: E402
+from pinyin_model import PinyinLetterModel  # noqa: E402
+from rime_bridge import RimeBridge  # noqa: E402
+from setup_user_proto import setup_user_proto  # noqa: E402
+
+DIRECTIONS = ("up", "down", "left", "right")
+
+SENTENCES = [
+    "我想看电影",
+    "帮我打开哔哩哔哩",
+    "今天天气怎么样",
+    "你吃饭了吗",
+    "我明天下午去公园散步",
+    "这个电影不错",
+]
+
+
+def path_to(engine: InputEngine, target: int) -> list[str]:
+    start = engine.focus
+    if start == target:
+        return []
+    seen: dict[int, tuple[int, str] | None] = {start: None}
+    queue = deque([start])
+    while queue:
+        cell = queue.popleft()
+        for direction in DIRECTIONS:
+            nxt = neighbour(cell, direction)
+            if nxt in seen:
+                continue
+            seen[nxt] = (cell, direction)
+            if nxt == target:
+                out: list[str] = []
+                node = nxt
+                while seen[node] is not None:
+                    node, step = seen[node]  # type: ignore[misc]
+                    out.append(step)
+                return list(reversed(out))
+            queue.append(nxt)
+    raise RuntimeError(f"no path {start} -> {target}")
+
+
+def find(engine: InputEngine, action_id: str) -> int | None:
+    for i, action in enumerate(engine.cells):
+        if action.id == action_id:
+            return i
+    return None
+
+
+class Driver:
+    def __init__(self, engine: InputEngine) -> None:
+        self.engine = engine
+        self.arrows = 0
+        self.keys = 0
+        self.letter_arrows = 0
+        self.candidate_arrows = 0
+        self.completion_arrows = 0
+
+    def press(self, key: str) -> None:
+        self.keys += 1
+        if key in DIRECTIONS:
+            self.arrows += 1
+        self.engine.key(key)
+
+    def go(self, action_id: str) -> bool:
+        cell = find(self.engine, action_id)
+        if cell is None:
+            return False
+        for direction in path_to(self.engine, cell):
+            self.press(direction)
+        self.press("enter")
+        return True
+
+    def go_tracked(self, action_id: str, bucket: str) -> bool:
+        before = self.arrows
+        if not self.go(action_id):
+            return False
+        spent = self.arrows - before
+        if bucket == "letter":
+            self.letter_arrows += spent
+        elif bucket == "candidate":
+            self.candidate_arrows += spent
+        else:
+            self.completion_arrows += spent
+        return True
+
+
+def chinese_char(text: str) -> bool:
+    return "\u4e00" <= text <= "\u9fff"
+
+
+def pinyin_of(char: str) -> str:
+    from pypinyin import Style, lazy_pinyin
+
+    return lazy_pinyin(char, style=Style.NORMAL)[0]
+
+
+def select_candidate(driver: Driver, text: str) -> str | None:
+    """Choose the RIME candidate that is exactly ``text`` (or starts with it)."""
+    engine = driver.engine
+    source = engine.source
+    index = next((i for i, c in enumerate(source) if c.text == text), None)
+    if index is None:
+        index = next((i for i, c in enumerate(source) if c.text.startswith(text)), None)
+    if index is None:
+        return None
+
+    while find(engine, f"cand:{index}") is None:
+        if engine.fullpage:
+            if not driver.go_tracked("fn:page_next", "candidate"):
+                return None
+            if find(engine, f"cand:{index}") is None:
+                return None
+            break
+        if engine.reveal >= 22 and len(source) > 22:
+            if not driver.go_tracked("fn:fullpage", "candidate"):
+                return None
+        else:
+            if not driver.go_tracked("fn:expand", "candidate"):
+                return None
+        source = engine.source
+
+    if not driver.go_tracked(f"cand:{index}", "candidate"):
+        return None
+    return text
+
+
+def accept_completion(driver: Driver, target: str) -> str | None:
+    engine = driver.engine
+    remaining = target[len(engine.committed) :] if target.startswith(engine.committed) else ""
+    if not remaining:
+        return None
+    options = [
+        a
+        for a in engine.cells
+        if a.kind == "completion" and remaining.startswith(a.value)
+    ]
+    if not options:
+        return None
+    best = max(options, key=lambda a: len(a.value))
+    if not driver.go_tracked(best.id, "completion"):
+        return None
+    return best.value
+
+
+def type_sentence(
+    engine: InputEngine, target: str, verbose: bool = False
+) -> tuple[bool, Driver, list[str]]:
+    driver = Driver(engine)
+    notes: list[str] = []
+    for char in target:
+        if not target.startswith(engine.committed):
+            notes.append(f"diverged at {engine.committed!r}")
+            break
+        remaining = target[len(engine.committed) :]
+        if not remaining:
+            break
+
+        if progress := accept_completion(driver, target):
+            notes.append(f"completion +{progress}")
+            if verbose:
+                print(f"    completion +{progress!r} -> {engine.committed!r}")
+            continue
+
+        if not chinese_char(char):
+            notes.append(f"cannot type {char!r}")
+            break
+
+        syllable = pinyin_of(char)
+        for letter in syllable:
+            if not driver.go_tracked(f"letter:{letter}", "letter"):
+                notes.append(f"letter {letter} missing")
+                return False, driver, notes
+        if verbose:
+            print(
+                f"    {char} <- {syllable}; preedit={engine.preedit!r} "
+                f"cands={[c.text for c in engine.source[:5]]}"
+            )
+        chosen = select_candidate(driver, char)
+        if chosen is None:
+            notes.append(f"no candidate for {char} ({syllable})")
+            return False, driver, notes
+        if not engine.committed.endswith(char):
+            notes.append(f"committed {engine.committed[-3:]!r} not {char!r}")
+            return False, driver, notes
+
+    return engine.committed == target, driver, notes
+
+
+def run(store: CompletionStore | None, sentences: list[str], verbose: bool) -> None:
+    setup_user_proto()
+    model = PinyinLetterModel.from_dict()
+    bridge = RimeBridge()
+    header = f"{'target':24s} {'ok':2s} {'keys':>4s} {'arrows':>6s} {'letters':>7s} {'cands':>5s} {'compl':>5s}  text"
+    print(header)
+    print("-" * len(header))
+    try:
+        for sentence in sentences:
+            sid = bridge.create_session()
+            try:
+                engine = InputEngine(bridge, sid, model, store=store)
+                ok, driver, notes = type_sentence(engine, sentence, verbose=verbose)
+                print(
+                    f"{sentence:24s} {'Y' if ok else 'N':2s} {driver.keys:4d} "
+                    f"{driver.arrows:6d} {driver.letter_arrows:7d} "
+                    f"{driver.candidate_arrows:5d} {driver.completion_arrows:5d}  "
+                    f"{engine.committed!r}"
+                )
+                if notes:
+                    print(f"    notes: {'; '.join(notes)}")
+            finally:
+                bridge.destroy_session(sid)
+    finally:
+        bridge.finalize()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("sentences", nargs="*", default=SENTENCES)
+    parser.add_argument("--baseline", action="store_true", help="no phrase completion")
+    parser.add_argument("--verbose", action="store_true")
+    args = parser.parse_args()
+    store = None if args.baseline else CompletionStore(
+        history_path=None, load_history=False
+    )
+    print("mode:", "baseline (RIME only)" if args.baseline else "phrase completion")
+    run(store, args.sentences or SENTENCES, args.verbose)
+
+
+if __name__ == "__main__":
+    main()
