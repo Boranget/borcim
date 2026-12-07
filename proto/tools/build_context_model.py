@@ -8,7 +8,8 @@ The output is ``proto/data/context_model.json.gz``:
 
 * ``global``: P(pinyin initial of a character), over every character;
 * ``start``: P(initial of the first character of a sentence);
-* ``uni``: P(initial | previous character), top 8 followers per character.
+* ``uni``: P(initial | previous character), top 8 followers per character;
+* ``bi``: P(initial | previous two characters), top 5 followers per pair.
 
 ``global`` is a much better base prior than the dictionary's syllable counts:
 我/为/我 们 are among the most typed characters, but only a small share of
@@ -37,6 +38,15 @@ from pinyin_model import PinyinLetterModel  # noqa: E402
 # How many followers to keep per preceding character.  The tail is almost
 # always noise, and the file stays small enough to commit.
 TOP_K = 8
+TOP_K_BI = 5
+# Bigram rows are only useful when the pair itself is common; below this the
+# unigram row (or the global prior) is the better estimate.  The number of
+# *distinct* pairs is capped during counting so a long corpus cannot grow the
+# builder's memory without bound; the cap is far above the number of pairs that
+# survive pruning.
+MIN_BI_COUNT = 20
+BI_MAX = 1_000_000
+BI_ROWS = 60_000
 
 
 def char_initials():
@@ -157,15 +167,20 @@ def main() -> None:
     parser.add_argument(
         "--limit", type=int, default=None, help="only read the first N lines (quick builds)"
     )
+    parser.add_argument("--min-bi", type=int, default=MIN_BI_COUNT)
+    parser.add_argument("--bi-max", type=int, default=BI_MAX, help="cap on distinct pairs")
+    parser.add_argument("--bi-rows", type=int, default=BI_ROWS)
     args = parser.parse_args()
 
     get_initial = char_initials()
     overall: Counter[str] = Counter()
     start: Counter[str] = Counter()
     uni: dict[str, Counter[str]] = {}
+    bi: dict[str, Counter[str]] = {}
     records = 0
     sentences = 0
     pairs = 0
+    skipped_pairs = 0
 
     for text in head(read_corpus(args.corpus, args.column), args.limit):
         records += 1
@@ -189,6 +204,18 @@ def main() -> None:
                             row = uni[prev] = Counter()
                         row[initial] += 1
                         pairs += 1
+                    for i in range(2, len(piece)):
+                        initial = get_initial(piece[i])
+                        if not initial:
+                            continue
+                        key = piece[i - 2] + piece[i - 1]
+                        row = bi.get(key)
+                        if row is None:
+                            if len(bi) >= args.bi_max:
+                                skipped_pairs += 1
+                                continue
+                            row = bi[key] = Counter()
+                        row[initial] += 1
                 piece = []
             elif is_cjk(ch):
                 piece.append(ch)
@@ -203,12 +230,12 @@ def main() -> None:
         if records % 200_000 == 0:
             print(
                 f"  {records:,} records, {sentences:,} sentences, "
-                f"{len(uni):,} contexts, {pairs:,} pairs"
+                f"{len(uni):,} contexts, {len(bi):,} pairs, {pairs:,} char pairs"
             )
 
     print(
         f"read {records:,} records, {sentences:,} sentences, "
-        f"{pairs:,} char pairs, {len(uni):,} contexts"
+        f"{pairs:,} char pairs, {len(uni):,} contexts, {len(bi):,} bigram contexts"
     )
 
     pruned: dict[str, dict[str, int]] = {}
@@ -218,6 +245,16 @@ def main() -> None:
             continue
         pruned[context] = dict(counter.most_common(TOP_K))
 
+    bi_pruned: dict[str, dict[str, int]] = {}
+    for context, counter in bi.items():
+        total = sum(counter.values())
+        if total < args.min_bi:
+            continue
+        bi_pruned[context] = dict(counter.most_common(TOP_K_BI))
+    if len(bi_pruned) > args.bi_rows:
+        ranked = sorted(bi_pruned.items(), key=lambda kv: -sum(kv[1].values()))
+        bi_pruned = dict(ranked[: args.bi_rows])
+
     path = args.out
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -225,14 +262,19 @@ def main() -> None:
         "global": dict(overall),
         "start": dict(start),
         "uni": pruned,
-        "bi": {},
+        "bi": bi_pruned,
     }
     opener = gzip.open if path.suffix == ".gz" else open
     with opener(path, "wt", encoding="utf-8") as fh:
         json.dump(payload, fh, ensure_ascii=False, separators=(",", ":"))
 
     size = path.stat().st_size
-    print(f"kept {len(pruned):,} contexts -> {path} ({size / 1024:.0f} KiB)")
+    print(
+        f"kept {len(pruned):,} unigram and {len(bi_pruned):,} bigram contexts "
+        f"-> {path} ({size / 1024:.0f} KiB)"
+    )
+    if skipped_pairs:
+        print(f"  ignored {skipped_pairs:,} pairs beyond the --bi-max cap")
     total = sum(overall.values())
     top = overall.most_common(5)
     print("  global: " + "  ".join(f"{k}={v / total:.0%}" for k, v in top))

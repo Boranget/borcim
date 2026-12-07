@@ -78,6 +78,23 @@ class TestContextModel(unittest.TestCase):
         assert out is not None
         self.assertGreater(out["q"], out["x"])
 
+    def test_shipped_model_uses_its_bigram_table(self) -> None:
+        # The shipped model may still be the unigram-only build; once the
+        # bigram corpus lands this guards that the rows are actually reachable.
+        model = ContextModel.load()
+        if not model.bi:
+            self.skipTest("shipped model has no bigram table")
+        common = [
+            key
+            for key, row in model.bi.items()
+            if sum(row.values()) >= model.min_count
+        ]
+        self.assertTrue(common, "bigram table has no row above MIN_CONTEXT_COUNT")
+        context = common[0]
+        row, count = model._row(context)
+        self.assertIs(row, model.bi[context])
+        self.assertGreaterEqual(count, model.min_count)
+
     def test_unknown_context_falls_back_to_the_global_prior(self) -> None:
         model = ContextModel(overall={"m": 70, "d": 30})
         out = model.distribution("完全没有这个词")
