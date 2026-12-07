@@ -8,7 +8,9 @@ The simulated user knows what they want to type and can read the grid:
   Enter, then choose the candidate that matches the character.
 
 Both variants use arrow keys + Enter only.  ``--baseline`` disables the phrase
-completion store so the two costs can be compared.
+completion store so the two costs can be compared.  ``--llm`` adds the local
+Qwen2.5-0.5B continuation source (slower, and only when it happens to guess
+the target).
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ sys.path.insert(0, str(BACKEND))
 
 from engine import InputEngine  # noqa: E402
 from layout import neighbour  # noqa: E402
-from phrases import CompletionStore  # noqa: E402
+from phrases import CompletionStore, Suggestion  # noqa: E402
 from pinyin_model import PinyinLetterModel  # noqa: E402
 from rime_bridge import RimeBridge  # noqa: E402
 from setup_user_proto import setup_user_proto  # noqa: E402
@@ -38,6 +40,30 @@ SENTENCES = [
     "我明天下午去公园散步",
     "这个电影不错",
 ]
+
+
+class CombinedStore:
+    """Phrase/history first, then one model guess for the uncovered contexts."""
+
+    def __init__(self, phrases: CompletionStore, ai) -> None:
+        self.phrases = phrases
+        self.ai = ai
+
+    def suggest(
+        self, before: str, after: str = "", limit: int = 3
+    ) -> list[Suggestion]:
+        base = self.phrases.suggest(before, after, limit)
+        seen = {s.text for s in base}
+        for suggestion in self.ai.suggest(before, after, limit):
+            if len(base) >= limit:
+                break
+            if suggestion.text not in seen:
+                base.append(suggestion)
+                seen.add(suggestion.text)
+        return base
+
+    def record(self, text: str) -> None:
+        self.phrases.record(text)
 
 
 def path_to(engine: InputEngine, target: int) -> list[str]:
@@ -79,6 +105,8 @@ class Driver:
         self.letter_arrows = 0
         self.candidate_arrows = 0
         self.completion_arrows = 0
+        self.ai_arrows = 0
+        self.ai_chars = 0
 
     def press(self, key: str) -> None:
         self.keys += 1
@@ -149,7 +177,7 @@ def select_candidate(driver: Driver, text: str) -> str | None:
     return text
 
 
-def accept_suggestion(driver: Driver, target: str) -> tuple[str, str] | None:
+def accept_suggestion(driver: Driver, target: str) -> tuple[str, str, str] | None:
     """Accept a completion or RIME association that continues the target."""
     engine = driver.engine
     remaining = target[len(engine.committed) :] if target.startswith(engine.committed) else ""
@@ -163,9 +191,14 @@ def accept_suggestion(driver: Driver, target: str) -> tuple[str, str] | None:
     if not options:
         return None
     best = max(options, key=lambda a: (len(a.value), a.kind == "completion"))
+    source = best.hint if best.kind == "completion" else "联想"
+    arrows_before = driver.arrows
     if not driver.go_tracked(best.id, "completion"):
         return None
-    return best.kind, best.value
+    if source == "AI":
+        driver.ai_arrows += driver.arrows - arrows_before
+        driver.ai_chars += len(best.value)
+    return best.kind, best.value, source
 
 
 def type_sentence(
@@ -182,10 +215,10 @@ def type_sentence(
             break
 
         if progress := accept_suggestion(driver, target):
-            kind, text = progress
-            notes.append(f"{kind} +{text}")
+            kind, text, source = progress
+            notes.append(f"{source} +{text}")
             if verbose:
-                print(f"    {kind} +{text!r} -> {engine.committed!r}")
+                print(f"    {kind} +{text!r} ({source}) -> {engine.committed!r}")
             continue
 
         if not chinese_char(char):
@@ -213,11 +246,11 @@ def type_sentence(
     return engine.committed == target, driver, notes
 
 
-def run(store: CompletionStore | None, sentences: list[str], verbose: bool) -> None:
+def run(store, sentences: list[str], verbose: bool) -> None:
     setup_user_proto()
     model = PinyinLetterModel.from_dict()
     bridge = RimeBridge()
-    header = f"{'target':24s} {'ok':2s} {'keys':>4s} {'arrows':>6s} {'letters':>7s} {'cands':>5s} {'sugg':>5s}  text"
+    header = f"{'target':24s} {'ok':2s} {'keys':>4s} {'arrows':>6s} {'letters':>7s} {'cands':>5s} {'sugg':>5s} {'ai':>4s}  text"
     print(header)
     print("-" * len(header))
     try:
@@ -229,8 +262,8 @@ def run(store: CompletionStore | None, sentences: list[str], verbose: bool) -> N
                 print(
                     f"{sentence:24s} {'Y' if ok else 'N':2s} {driver.keys:4d} "
                     f"{driver.arrows:6d} {driver.letter_arrows:7d} "
-                    f"{driver.candidate_arrows:5d} {driver.completion_arrows:5d}  "
-                    f"{engine.committed!r}"
+                    f"{driver.candidate_arrows:5d} {driver.completion_arrows:5d} "
+                    f"{driver.ai_chars:4d}  {engine.committed!r}"
                 )
                 if notes:
                     print(f"    notes: {'; '.join(notes)}")
@@ -244,12 +277,19 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("sentences", nargs="*", default=SENTENCES)
     parser.add_argument("--baseline", action="store_true", help="no phrase completion")
+    parser.add_argument("--llm", action="store_true", help="add the local Qwen model")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
     store = None if args.baseline else CompletionStore(
         history_path=None, load_history=False
     )
-    print("mode:", "baseline (RIME only)" if args.baseline else "phrase completion")
+    mode = "baseline (RIME only)" if args.baseline else "phrase completion"
+    if args.llm and store is not None:
+        from llm import QwenCompleter
+
+        store = CombinedStore(store, QwenCompleter(samples=2, max_new=8))
+        mode += " + Qwen2.5-0.5B (2 samples)"
+    print("mode:", mode)
     run(store, args.sentences or SENTENCES, args.verbose)
 
 

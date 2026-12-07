@@ -14,6 +14,8 @@
 - 五键完成全流程：移动焦点、选字母、选候选、选联想、切层、退格、换行。
 - **上下文补全**：根据光标前的整句内容推荐短语尾巴（「我想看」→「电影」），
   绿色气泡；接受后整段插入，并记入本机历史。
+- **本地小模型补全**：停顿约 2 秒后，Qwen2.5-0.5B 在后台猜一个接下来的短语
+  （标「AI」）；猜错也不会占焦点四格，字母照常打。
 - **可重复功能键**：退格、展开按一次后会留在焦点格，连续按 Enter 即可连续删除/
   继续展开，不必每次重新找键。
 - RIME 简体拼音（`luna_pinyin_simp`）+ `predict.db` 联想 + octagram 语言模型。
@@ -30,7 +32,13 @@
 
 需要 Python 3.12、Node 18+，以及仓库里的 `rime/` 运行时。
 
+可选的小模型补全需要 `onnxruntime`、`tokenizers`，以及
+`models/qwen2.5-0.5b/onnx/model_q4f16.onnx`（约 483 MB，git 忽略）。没有模型
+时服务照常启动，只是没有「AI」气泡；也可以用 `BORCIM_LLM=0` 强制关闭。
+
 ```powershell
+pip install onnxruntime tokenizers
+
 # 1. 生成一次性 user 目录（不会碰 rime/user）
 python proto/backend/setup_user_proto.py
 
@@ -83,7 +91,8 @@ cost(action, cell) =
   + w_prior *          distance(cell, prior(action)) # 功能键的软位置先验
 ```
 
-- 最高概率动作直接钉在焦点格（`Enter` 永远最划算）。
+- 最高概率动作直接钉在焦点格（`Enter` 永远最划算）。AI 猜测不参与焦点格
+  和环的竞争（`ring_ok=False`），误猜不会改变 `Enter` 的含义。
 - 焦点四邻域优先分给概率最高的 4 个动作；其余 35 个再求全局最优。
 - 其余格子用匈牙利算法（Jonker-Volgenant 最短路增广）求全局最优。
 - `w_stab` 只作用于功能键、候选、联想、补全：字母/数字/符号本来就该按概率
@@ -137,6 +146,39 @@ k = 3  ->  remainder = "电影", p = 0.345
 （通常 0～1 次），词边界没有上下文模型，这是下一步要解决的。RIME 联想
 偶尔能省一步（`今天天气` → 联想直出「的」），但联想词偏短，覆盖率有限。
 
+## 本地小模型补全（异步）
+
+`proto/backend/llm.py` 用仓库里的 Qwen2.5-0.5B（ONNX q4f16，CPU）做第二路
+补全。它和短语库实现同一个 `suggest(before, after, limit)` 形状，但永远在
+后台线程里跑：
+
+- 只在「preedit 为空、光标在句尾、已输入至少 2 个字」时请求；
+- 队列只保留最新上下文：打字过程中旧请求直接作废，模型结果回来时如果上下文
+  已经变了就丢弃；
+- debounce 0.4 秒 + 单样本采样（top-k 30、temperature 0.65），CPU 上约 2 秒；
+- 输入路径从不等待模型，字母/候选/联想按键照常毫秒级返回；
+- 结果以 `kind=completion`、来源「AI」的气泡出现，最多补足短语库剩下的槽位。
+- **AI 气泡不进焦点四格**（`ring_ok=False`）：`Enter` 仍然是最可能的候选/
+  字母，误猜不会让用户按错；短语库的高置信补全仍可占环。
+- A/B：`http://127.0.0.1:8000/?llm=0` 或环境变量 `BORCIM_LLM=0` 关闭；
+  `/api/health` 的 `llm` 字段显示 `off` / `loading` / `ready`，`llm_ms` 是
+  最近一次生成耗时。
+
+`proto/tools/eval_llm.py` 在每个字/词边界问一次模型，看它是否猜中用户还要
+打的文本：
+
+| 模型样本数 | 命中 | 平均延迟 |
+| --- | --- | --- |
+| 1（默认） | 2 / 22 个停顿（9%） | ~2.0 s |
+| 2 | 2 / 22 | ~4.0 s |
+| 3 | 3 / 22（14%） | 5～10 s |
+
+命中示例：`我明天下午去` → 「公园」；`我明天下午去公` → 「园」。
+它经常给出语法通顺但和用户意图不同的短语（`周末带孩子去` → 「公园」而
+用户想去「动物园」），所以 1 个样本已经够用：多采样只增加延迟，换来的
+命中提升很小。结论是 0.5B 适合当「偶尔省一个词」的辅助源，不能替代短语库；
+要真正降低库外成本，仍需要词级上下文模型或蒸馏（P3）。
+
 ## 气泡排版
 
 气泡里的文字不用固定字号，而是按格子实际尺寸算：
@@ -158,6 +200,7 @@ proto/backend/
   setup_user_proto.py  复制配置与数据到 rime/user_proto，改 sync_dir
   pinyin_model.py      luna_pinyin.dict.yaml → 下一字母 / 词首字母 / stop 概率
   phrases.py           短语库 + 本机历史 → 光标前的整句补全
+  llm.py               Qwen2.5-0.5B ONNX 异步补全 + 去抖/最新上下文
   layout.py            8×5 网格、成本函数、匈牙利分配、环/邻格、焦点四格预留
   engine.py            输入状态机：候选/联想/补全/分层/展开/全页/退格/中英
   server.py            FastAPI + WebSocket，每个连接一个 RIME session
@@ -168,6 +211,7 @@ proto/frontend/
 proto/tests/           RIME、布局、引擎、补全、纯五键端到端测试
 proto/tools/shot.py    DevTools 截图脚本（等页面真正稳定后再拍）
 proto/tools/eval_sentences.py  五键输入成本评测（RIME vs 补全）
+proto/tools/eval_llm.py        小模型在真实句子停顿处的命中率 / 延迟
 proto/config/          RIME 的 *.custom.yaml
 rime/                  本地 RIME 运行时 + 数据（git 忽略）
 models/                本地 ONNX 模型（git 忽略）
@@ -230,7 +274,8 @@ python proto/tools/shot.py "http://127.0.0.1:8000/?auto=nihao%21" shot.png
 - [x] M2 FastAPI + WebSocket + 气泡前端
 - [x] M3 概率布局 / 环 / 就地展开 / 全页
 - [x] M3.5 上下文短语补全 + 焦点四格预留 + 可重复功能键 + 成本评测
-- [ ] M4 LLM 异步补全（Qwen2.5-0.5B GGUF）+ 检索层融合
+- [x] M4 异步小模型补全（Qwen2.5-0.5B ONNX）+ 去抖 / 最新上下文 / 焦点保护
+- [ ] M4.5 词级上下文模型（短语/词 bigram 或蒸馏），降低库外首字母成本
 - [ ] M5 Android TV 10-foot UI + 真遥控器按键映射
 - [ ] M6 个性化：按用户历史调整字母 / 候选 / 联想概率
 
@@ -239,6 +284,8 @@ python proto/tools/shot.py "http://127.0.0.1:8000/?auto=nihao%21" shot.png
 - 全页模式目前只有「下一页」，还没有「上一页」气泡。
 - 补全只覆盖 `proto/data/phrases.json` 里有的句子；库外句子仍要逐字母打。
 - 库外句子的主要成本在「每个新词的第一个字母」，还没有词级上下文模型。
-- 联想来自 RIME predict，是静态 n-gram；LLM 异步改写还没接。
+- 0.5B 模型在库外停顿处命中率约 9%（一次评测），延迟约 2 秒；它只能
+  偶尔省一个词，且需要本地 ONNX 运行时和 483 MB 模型。
+- 联想来自 RIME predict，是静态 n-gram；模型补全与联想的排序还没学习。
 - 前端只做了键盘可访问性，触屏/鼠标是调试路径。
 - 中文标点、数字层、符号层还是固定小集合，没做频率自适应。

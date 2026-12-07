@@ -100,6 +100,24 @@ class TestCompletionEngine(unittest.TestCase):
         letters = {a.id for a in self.engine.cells if a.kind == "letter"}
         self.assertEqual(len(letters), 26)
 
+    def test_ai_suggestions_merge_and_expire(self) -> None:
+        from phrases import Suggestion
+
+        self.engine.set_context("我明天下午")
+        ai = [
+            Suggestion("去公园", "去公园", 0.18, "AI"),
+            Suggestion("去电影院", "去电影院", 0.13, "AI"),
+        ]
+        self.engine.set_ai_suggestions("我明天下午", "", ai)
+        labels = {a.label for a in self.engine.cells if a.kind == "completion"}
+        self.assertIn("去公园", labels)
+        self.assertIn("去电影院", labels)
+
+        # The same suggestions must disappear once the context moves on.
+        self.engine.set_context("我明天下午去")
+        labels = {a.label for a in self.engine.cells if a.kind == "completion"}
+        self.assertNotIn("去公园", labels)
+
     def test_backspace_stays_focused_for_repeats(self) -> None:
         tap(self.engine, "letter:n")
         tap(self.engine, "letter:i")

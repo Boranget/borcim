@@ -100,6 +100,10 @@ class InputEngine:
         self.committed = text
         self.cursor = len(text) if cursor is None else max(0, min(len(text), cursor))
         self.completions: list[Suggestion] = []
+        # Async model suggestions are only shown while the context they were
+        # generated for is still the current one.
+        self._ai_key: Optional[tuple[str, str]] = None
+        self._ai_suggestions: list[Suggestion] = []
 
         self.preedit = ""
         self.mode = "chinese"  # chinese | english
@@ -149,16 +153,30 @@ class InputEngine:
         self._reflow()
 
     def _suggest_completions(self) -> list[Suggestion]:
-        if (
-            not self.store
-            or self.preedit
-            or self.mode != "chinese"
-            or self.layer != "letters"
-        ):
+        if self.preedit or self.mode != "chinese" or self.layer != "letters":
             return []
         before = self.committed[: self.cursor]
         after = self.committed[self.cursor :]
-        return self.store.suggest(before, after, COMPLETION_K)
+        base = self.store.suggest(before, after, COMPLETION_K) if self.store else []
+        if self._ai_key == (before, after):
+            seen = {s.text for s in base}
+            for suggestion in self._ai_suggestions:
+                if len(base) >= COMPLETION_K:
+                    break
+                if suggestion.text in seen:
+                    continue
+                base.append(suggestion)
+                seen.add(suggestion.text)
+        return base[:COMPLETION_K]
+
+    def set_ai_suggestions(
+        self, before: str, after: str, items: list[Suggestion]
+    ) -> None:
+        """Install async model results for the context they were made for."""
+        self._ai_key = (before, after)
+        self._ai_suggestions = list(items)
+        self.completions = self._suggest_completions()
+        self._reflow()
 
     @property
     def source(self) -> list:
@@ -250,6 +268,7 @@ class InputEngine:
                     p=suggestion.p,
                     value=suggestion.text,
                     hint=suggestion.source,
+                    ring_ok=suggestion.source != "AI",
                 )
             )
         return out

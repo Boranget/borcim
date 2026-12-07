@@ -63,6 +63,18 @@ class TestLayout(unittest.TestCase):
         position = next(i for i, a in enumerate(cells) if a.id == "letter:n")
         self.assertEqual(distance(position, self.focus), 1)
 
+    def test_ai_suggestion_does_not_steal_the_ring(self) -> None:
+        actions = [
+            Action(id="ai:0", kind="completion", label="去公园", p=0.9, ring_ok=False),
+            Action(id="letter:a", kind="letter", label="a", p=0.2),
+            Action(id="letter:b", kind="letter", label="b", p=0.2),
+            Action(id="letter:c", kind="letter", label="c", p=0.2),
+            Action(id="letter:d", kind="letter", label="d", p=0.2),
+        ]
+        cells = fill_grid(actions, self.focus)
+        position = next(i for i, a in enumerate(cells) if a.id == "ai:0")
+        self.assertGreater(distance(position, self.focus), 1)
+
     def test_low_probability_action_is_stable(self) -> None:
         fn = Action(id="fn:mode", kind="function", label="中", p=0.01, prior=(0, 0))
         actions = self.actions + [fn]

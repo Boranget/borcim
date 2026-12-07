@@ -48,6 +48,9 @@ class Action:
     # composing; otherwise candidates can occupy the whole ring and continuing
     # a syllable costs two or three arrows.
     near: bool = False
+    # Suggestions from the async model are guesses, not certainties: they may
+    # take any free cell but must not push letters/candidates out of the ring.
+    ring_ok: bool = True
 
     def to_dict(self) -> dict:
         return {
@@ -163,8 +166,16 @@ def fill_grid(
     pinned = next((a for a in actions if pin and a.id == pin and not a.inert), None)
     best: Optional[Action] = None
     for action in actions:
-        if not action.inert and (best is None or action.p > best.p):
+        # Model guesses may not take the focus cell: Enter must stay the cheap
+        # way to confirm the candidate/letter the user is actually aiming at.
+        if action.inert or not action.ring_ok:
+            continue
+        if best is None or action.p > best.p:
             best = action
+    if best is None:
+        for action in actions:
+            if not action.inert and (best is None or action.p > best.p):
+                best = action
 
     chosen = pinned or best
     if chosen is None:
@@ -191,12 +202,16 @@ def fill_grid(
         # the four cells around the focus, pushing the actual best candidates
         # two arrows away.  Functions and suggestions keep it.
         keeps_position = action.kind not in ("letter", "digit", "symbol")
+        # Model guesses must not take a ring cell even when the ring has a slot
+        # left over (e.g. the focused action uses one of the four neighbours).
+        ring_penalty = 100.0 if (not action.ring_ok and d <= 1) else 0.0
         # Tiny deterministic tie-break: keeps re-layouts stable.
         eps = (ai * 37 + cell * 11) * 1e-7
         return (
             W_PROX * p * d
             + (W_STAB * (1.0 - p) ** 3 * disp if keeps_position else 0.0)
             + W_PRIOR * prior
+            + ring_penalty
             + eps
         )
 
@@ -209,20 +224,22 @@ def fill_grid(
     ranked = sorted(
         (a for a in rest if not a.inert), key=lambda a: a.p, reverse=True
     )
-    ring_must = [a for a in ranked if a.near][: len(ring_cells)]
+    ring_pool = [a for a in ranked if a.ring_ok]
+    ring_must = [a for a in ring_pool if a.near][: len(ring_cells)]
     promote = ring_must + [
-        a for a in ranked if not a.near
+        a for a in ring_pool if not a.near
     ][: len(ring_cells) - len(ring_must)]
     ring_forced: list[tuple[Action, int]] = []
-    if ring_cells and len(promote) == len(ring_cells):
+    if ring_cells and promote:
+        target_cells = ring_cells[: len(promote)]
         matrix = [
-            [cell_cost(action, cell, i) for cell in ring_cells]
+            [cell_cost(action, cell, i) for cell in target_cells]
             for i, action in enumerate(promote)
         ]
         for i, slot in enumerate(_hungarian(matrix)):
-            ring_forced.append((promote[i], ring_cells[slot]))
+            ring_forced.append((promote[i], target_cells[slot]))
         promoted = {id(a) for a in promote}
-        used = set(ring_cells)
+        used = set(target_cells)
         rest = [a for a in rest if id(a) not in promoted]
         rest_cells = [c for c in rest_cells if c not in used]
 

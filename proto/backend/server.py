@@ -33,6 +33,7 @@ from phrases import CompletionStore
 from pinyin_model import PinyinLetterModel
 from rime_bridge import RimeBridge
 from setup_user_proto import setup_user_proto
+import llm
 
 ROOT = BACKEND.parents[1]
 DIST = BACKEND.parent / "frontend" / "dist"
@@ -42,6 +43,10 @@ DIST = BACKEND.parent / "frontend" / "dist"
 async def lifespan(app: FastAPI):
     # RIME loads a 40 MB n-gram model, so warm it up before the first client.
     await asyncio.to_thread(helpers)
+    if llm.enabled():
+        # Loading the ONNX model takes several seconds; do it beside the input
+        # path so the first bubbles are already fast.
+        threading.Thread(target=llm.shared_completer().load, daemon=True).start()
     yield
 
 
@@ -90,6 +95,14 @@ def health() -> dict:
         "rime_initialized": ready,
         "has_grammar": (ROOT / "rime" / "data" / "zh-hans-t-essay-bgw-compact.gram").exists(),
         "has_predict": (ROOT / "rime" / "data" / "predict-official.db").exists(),
+        "llm": "off"
+        if not llm.enabled()
+        else (
+            "error"
+            if llm.shared_completer().last_error
+            else ("ready" if llm.shared_completer().ready else "loading")
+        ),
+        "llm_ms": round(llm.shared_completer().last_ms) if llm.enabled() else 0,
     }
 
 
@@ -99,6 +112,71 @@ async def websocket(ws: WebSocket) -> None:
     bridge, model, store = helpers()
     sid = bridge.create_session()
     engine = InputEngine(bridge, sid, model, store=store)
+    loop = asyncio.get_running_loop()
+    out: asyncio.Queue[dict] = asyncio.Queue(maxsize=1)
+
+    def push(snapshot: dict) -> None:
+        """Latest state wins; never block the input loop on a slow socket."""
+        if out.full():
+            try:
+                out.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+        try:
+            out.put_nowait(snapshot)
+        except asyncio.QueueFull:
+            pass
+
+    async def pump() -> None:
+        while True:
+            await ws.send_json(await out.get())
+
+    use_llm = llm.enabled() and ws.query_params.get("llm", "1") not in {
+        "0",
+        "false",
+        "off",
+    }
+    last_context = ""
+    ai: llm.AsyncCompleter | None = None
+    if use_llm:
+
+        def on_result(context: str, suggestions: list) -> None:
+            def apply() -> None:
+                before = engine.committed[: engine.cursor]
+                after = engine.committed[engine.cursor :]
+                if (
+                    before != context
+                    or after
+                    or engine.preedit
+                    or engine.mode != "chinese"
+                    or engine.layer != "letters"
+                ):
+                    return
+                engine.set_ai_suggestions(before, after, suggestions)
+                push(engine.snapshot())
+
+            loop.call_soon_threadsafe(apply)
+
+        ai = llm.AsyncCompleter(llm.shared_completer(), on_result=on_result)
+
+    def maybe_request() -> None:
+        nonlocal last_context
+        if ai is None:
+            return
+        before = engine.committed[: engine.cursor]
+        after = engine.committed[engine.cursor :]
+        if (
+            after
+            or engine.preedit
+            or engine.mode != "chinese"
+            or engine.layer != "letters"
+            or len(before.strip()) < 2
+        ):
+            return
+        if before == last_context:
+            return
+        last_context = before
+        ai.request(before)
 
     started = time.perf_counter()
     arrows = 0
@@ -107,8 +185,9 @@ async def websocket(ws: WebSocket) -> None:
     completions = 0
     total_arrows = 0
     total_keys = 0
+    pump_task = asyncio.create_task(pump())
     try:
-        await ws.send_json(engine.snapshot())
+        push(engine.snapshot())
         while True:
             msg = await ws.receive_json()
             kind = msg.get("type")
@@ -125,7 +204,7 @@ async def websocket(ws: WebSocket) -> None:
                 total_keys += 1
                 engine.click(int(msg.get("cell", -1)))
             else:
-                await ws.send_json({"error": f"unknown message: {kind}"})
+                push({"error": f"unknown message: {kind}"})
                 continue
 
             snapshot = engine.snapshot()
@@ -151,10 +230,14 @@ async def websocket(ws: WebSocket) -> None:
                 )
                 arrows = 0
                 keys = 0
-            await ws.send_json(snapshot)
+            push(snapshot)
+            maybe_request()
     except WebSocketDisconnect:
         pass
     finally:
+        pump_task.cancel()
+        if ai is not None:
+            ai.stop()
         bridge.destroy_session(sid)
 
 
