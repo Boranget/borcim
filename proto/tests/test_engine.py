@@ -231,15 +231,22 @@ class TestEngine(unittest.TestCase):
         tap(self.engine, "fn:letters")
         self.assertEqual(self.engine.layer, "letters")
 
-    def test_backspace_is_one_arrow_away_on_number_layers(self) -> None:
-        for entry, layer in (("fn:digits", "digits"), ("fn:symbols", "symbols")):
+    def test_backspace_is_close_on_number_layers(self) -> None:
+        # Symbols keep the soft rule: ⌫ is one arrow from the focus.  The
+        # keypad is fixed, and 5's ring is 2/4/6/8, so ⌫ lives just beyond 6.
+        for entry, layer, limit in (
+            ("fn:digits", "digits", 2),
+            ("fn:symbols", "symbols", 1),
+        ):
             tap(self.engine, entry)
             self.assertEqual(self.engine.layer, layer)
-            # Enter must insert a digit/symbol; ⌫ is only next to the focus.
+            # Enter must insert a digit/symbol; ⌫ is only near the focus.
             self.assertNotEqual(self.engine.cells[self.engine.focus].id, "fn:backspace")
             row, col = cell_xy(find(self.engine, "fn:backspace"))
             frow, fcol = cell_xy(self.engine.focus)
-            self.assertLessEqual(abs(row - frow) + abs(col - fcol), 1)
+            self.assertLessEqual(abs(row - frow) + abs(col - fcol), limit)
+            if layer == "digits":
+                self.assertEqual((row, col), (1, 5))
             tap(self.engine, "fn:letters")
 
     def test_english_mode(self) -> None:
@@ -261,6 +268,27 @@ class TestEngine(unittest.TestCase):
         tap(self.engine, "letter:a")
         tap(self.engine, "fn:backspace")
         self.assertEqual(self.engine.committed, "")
+
+    def test_number_layer_is_a_fixed_keypad(self) -> None:
+        tap(self.engine, "fn:digits")
+        self.assertEqual(self.engine.layer, "digits")
+        # Enter must start on 5, the centre of the phone pad.
+        self.assertEqual(self.engine.focus, 11)
+        for ch, cell in (("1", 2), ("2", 3), ("5", 11), ("9", 20), ("0", 27)):
+            self.assertEqual(self.engine.cells[cell].id, f"dig:{ch}")
+
+        self.engine.key("enter")
+        self.assertEqual(self.engine.committed, "5")
+        self.engine.key("up")
+        self.assertEqual(self.engine.focus, 3)
+        self.assertEqual(self.engine.cells[3].id, "dig:2")
+        self.engine.key("enter")
+        self.assertEqual(self.engine.committed, "52")
+
+        # Switching back restores the letters; the pad is only a digit layer.
+        tap(self.engine, "fn:letters")
+        self.assertEqual(self.engine.layer, "letters")
+        self.assertIn("letter:a", [a.id for a in self.engine.cells])
 
 
 if __name__ == "__main__":

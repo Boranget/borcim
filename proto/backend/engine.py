@@ -7,7 +7,8 @@ bubble in the 8x5 grid:
 * RIME candidates take over the best cells while composing,
 * after a commit, RIME predictions become association bubbles,
 * function keys (mode, shift, layer, backspace, space, newline) are soft
-  anchored by positional priors rather than pinned to fixed cells.
+  anchored by positional priors rather than pinned to fixed cells,
+* the number layer is the exception: its digits are a fixed phone keypad.
 
 The engine is deliberately synchronous. RIME calls are sub-millisecond and a
 WebSocket connection is handled one message at a time, which keeps the ctypes
@@ -54,6 +55,18 @@ PUNCTUATION = [
 ]
 
 DIGIT_SYMBOLS = list("0123456789") + list("+-*/=.,:;()%$@#&")
+
+# The number layer is a phone keypad: 1-9 in a 3x3 block with 0 underneath.
+# Digits keep these cells through every reflow so a user who knows where 5 is
+# does not have to read the grid; arithmetic symbols flow around them.
+DIGIT_CELLS = {
+    "1": (0, 2), "2": (0, 3), "3": (0, 4),
+    "4": (1, 2), "5": (1, 3), "6": (1, 4),
+    "7": (2, 2), "8": (2, 3), "9": (2, 4),
+    "0": (3, 3),
+}
+DIGIT_FOCUS = cell_index(1, 3)  # the 5 key
+DIGIT_BACKSPACE = cell_index(1, 5)  # just right of 6, two arrows from 5
 
 SYMBOLS = list("，。？！、：；“”‘’（）《》【】…—·～￥") + list("+-*/=@#$%&_|\\<>~^`")
 
@@ -295,7 +308,16 @@ class InputEngine:
     def _function_actions(self) -> list[Action]:
         acts: list[Action] = []
 
-        def add(name: str, label: str, p: float, prior=None, essential=True, hint="", near=False):
+        def add(
+            name: str,
+            label: str,
+            p: float,
+            prior=None,
+            essential=True,
+            hint="",
+            near=False,
+            fixed=None,
+        ):
             acts.append(
                 Action(
                     id=f"fn:{name}",
@@ -306,6 +328,7 @@ class InputEngine:
                     prior=prior,
                     hint=hint,
                     near=near,
+                    fixed=fixed,
                 )
             )
 
@@ -323,6 +346,9 @@ class InputEngine:
             (0, 7),
             hint="退格",
             near=self.layer != "letters" and not self.preedit,
+            # On the keypad the ring belongs to 2/4/6/8, so ⌫ sits just beyond
+            # 6 instead of competing for a cell it can never win.
+            fixed=DIGIT_BACKSPACE if self.layer == "digits" else None,
         )
         add("space", "空格", 0.14 if self.preedit else 0.05, (4, 3))
         add("enter", "换行", 0.03, (4, 7))
@@ -378,6 +404,7 @@ class InputEngine:
         for i, ch in enumerate(DIGIT_SYMBOLS):
             # Digits first; symbols already in the string after 0-9.
             p = 0.55 if i < 10 else 0.12
+            cell = DIGIT_CELLS.get(ch)
             out.append(
                 Action(
                     id=f"dig:{ch}",
@@ -385,6 +412,7 @@ class InputEngine:
                     label=ch,
                     p=p,
                     value=ch,
+                    fixed=cell_index(*cell) if cell else None,
                 )
             )
         return out
@@ -702,6 +730,7 @@ class InputEngine:
             self.fullpage = False
         elif name == "digits":
             self.layer = "digits"
+            self.focus = DIGIT_FOCUS
             self.reveal = RING_K
             self.fullpage = False
         elif name == "symbols":

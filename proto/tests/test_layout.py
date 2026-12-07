@@ -96,6 +96,36 @@ class TestLayout(unittest.TestCase):
         self.assertEqual(neighbour(20, "up"), 12)
         self.assertEqual(cell_xy(20), (2, 4))
 
+    def test_fixed_actions_keep_their_cells(self) -> None:
+        # A phone keypad: the digits must not drift with the focus.
+        pad = [
+            Action(id=f"dig:{ch}", kind="digit", label=ch, p=0.55, fixed=cell)
+            for ch, cell in (("1", 2), ("2", 3), ("5", 11), ("0", 27))
+        ]
+        for focus in (0, 11, 20, 39):
+            cells = fill_grid(pad + self.actions[:6], focus)
+            for action in pad:
+                self.assertIs(cells[action.fixed], action, (focus, action.id))
+
+    def test_fixed_cell_at_focus_is_the_enter_action(self) -> None:
+        pad = [
+            Action(id="dig:5", kind="digit", label="5", p=0.55, fixed=11),
+            Action(id="letter:a", kind="letter", label="a", p=0.9),
+        ]
+        cells = fill_grid(pad, 11)
+        self.assertEqual(cells[11].id, "dig:5")
+        # The high-probability letter still gets the next best cell, not the
+        # keypad cell that already has an owner.
+        self.assertNotEqual(cells.index(pad[1]), 11)
+
+    def test_duplicate_fixed_cells_raise(self) -> None:
+        actions = [
+            Action(id="a", kind="digit", label="1", fixed=3),
+            Action(id="b", kind="digit", label="2", fixed=3),
+        ]
+        with self.assertRaises(ValueError):
+            fill_grid(actions, 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

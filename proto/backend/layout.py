@@ -51,6 +51,10 @@ class Action:
     # Suggestions from the async model are guesses, not certainties: they may
     # take any free cell but must not push letters/candidates out of the ring.
     ring_ok: bool = True
+    # A cell index the action must occupy (the numeric keypad).  Fixed actions
+    # are placed first, keep their cell through every reflow, and never compete
+    # for the focus cell; this is the one exception to the soft-prior design.
+    fixed: Optional[int] = None
 
     def to_dict(self) -> dict:
         return {
@@ -163,29 +167,42 @@ def fill_grid(
     ]
     previous = previous or {}
 
+    fixed_actions = [a for a in actions if a.fixed is not None and not a.inert]
+    fixed_cells = {a.fixed for a in fixed_actions}
+    if len(fixed_cells) != len(fixed_actions):
+        raise ValueError("two actions share a fixed cell")
+    if any(not (0 <= cell < CELLS) for cell in fixed_cells):
+        raise ValueError("fixed cell out of range")
+
     pinned = next((a for a in actions if pin and a.id == pin and not a.inert), None)
     best: Optional[Action] = None
     for action in actions:
         # Model guesses may not take the focus cell: Enter must stay the cheap
         # way to confirm the candidate/letter the user is actually aiming at.
-        if action.inert or not action.ring_ok:
+        if action.inert or not action.ring_ok or action.fixed is not None:
             continue
         if best is None or action.p > best.p:
             best = action
     if best is None:
         for action in actions:
-            if not action.inert and (best is None or action.p > best.p):
+            if action.inert or action.fixed is not None:
+                continue
+            if best is None or action.p > best.p:
                 best = action
 
-    chosen = pinned or best
+    # The keypad owns its cells: if the focus already sits on one of them, that
+    # key is the one Enter presses; otherwise the best free action moves in.
+    chosen = next((a for a in fixed_actions if a.fixed == focus), None)
+    if chosen is None:
+        chosen = pinned if pinned is not None and pinned.fixed is None else best
     if chosen is None:
         forced = []
-        rest = actions
-        rest_cells = list(range(CELLS))
+        rest = [a for a in actions if a.fixed is None]
+        rest_cells = [c for c in range(CELLS) if c not in fixed_cells]
     else:
         forced = [(chosen, focus)]
-        rest = [a for a in actions if a is not chosen]
-        rest_cells = [c for c in range(CELLS) if c != focus]
+        rest = [a for a in actions if a is not chosen and a.fixed is None]
+        rest_cells = [c for c in range(CELLS) if c != focus and c not in fixed_cells]
 
     def cell_cost(action: Action, cell: int, ai: int = 0) -> float:
         p = max(0.0, min(1.0, action.p))
@@ -253,6 +270,8 @@ def fill_grid(
     assignment = solve(rest, rest_cells)
 
     cells: list[Action] = [actions[0]] * CELLS  # placeholder, overwritten
+    for action in fixed_actions:
+        cells[action.fixed] = action  # type: ignore[index]
     for action, cell in forced:
         cells[cell] = action
     for action, cell in ring_forced:
