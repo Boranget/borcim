@@ -554,6 +554,21 @@ kbd {
   }
 }
 
+@media (max-height: 460px) {
+  /* A 480p window has ~380px of CSS viewport once Chrome's chrome is gone.
+     The grid alone needs ~270px, so drop the decorative header and the key
+     hints instead of clipping the bottom row. */
+  .top,
+  .bottom {
+    display: none;
+  }
+  .shell {
+    gap: 6px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+}
+
 @media (max-width: 700px) {
   .brand p {
     display: none;
