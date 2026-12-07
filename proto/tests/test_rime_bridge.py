@@ -15,6 +15,7 @@ sys.path.insert(0, str(BACKEND))
 
 from rime_bridge import RimeBridge  # noqa: E402
 from setup_user_proto import setup_user_proto  # noqa: E402
+from engine import FULLPAGE_CANDIDATES  # noqa: E402
 
 
 class TestRimeBridge(unittest.TestCase):
@@ -40,10 +41,12 @@ class TestRimeBridge(unittest.TestCase):
         texts = [c.text for c in ctx.candidates]
         self.assertIn("你", texts, f"candidates were: {texts}")
 
-    def test_page_size_is_50(self) -> None:
+    def test_page_size_fits_fullpage(self) -> None:
+        # A full page of candidates plus 收起 / 下一页 / 上一页 must fit in the
+        # 40-cell grid, or paging skips candidates.
         self.bridge.type_text(self.sid, "ni")
         ctx = self.bridge.get_context(self.sid)
-        self.assertEqual(ctx.page_size, 50)
+        self.assertEqual(ctx.page_size, FULLPAGE_CANDIDATES)
         self.assertGreaterEqual(len(ctx.candidates), 20)
 
     def test_select_ni(self) -> None:

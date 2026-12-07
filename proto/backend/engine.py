@@ -31,6 +31,10 @@ RING_K = 4
 REVEAL_STEPS = (4, 10, 16, 22)
 HOME = cell_index(2, 4)
 COMPLETION_K = 3
+# 40 cells = 收起 + 下一页 + 上一页 + 37 candidates.  ``menu/page_size`` in
+# proto/config/*.custom.yaml must stay at this value, otherwise paging through
+# RIME's menu skips the candidates that did not fit on the page.
+FULLPAGE_CANDIDATES = 37
 
 # Function keys whose next press is usually "the same key again": deleting a
 # run of characters, revealing more candidates.  After one press they are
@@ -120,6 +124,10 @@ class InputEngine:
         self.predictions: list = []
         self.candidate_count = 0
         self.prediction_count = 0
+        # RIME's menu position, so the full-page view knows whether 上一页 /
+        # 下一页 exist instead of guessing from the candidate count.
+        self.page_no = 0
+        self.is_last_page = True
 
         self._positions: dict[str, int] = {}
         self.cells: list[Action] = []
@@ -135,6 +143,8 @@ class InputEngine:
     def _refresh(self) -> None:
         ctx: Context = self.bridge.get_context(self.sid)
         self.preedit = ctx.preedit
+        self.page_no = ctx.page_no
+        self.is_last_page = ctx.is_last_page
         if ctx.preedit:
             self.candidates = list(ctx.candidates)
             self.predictions = []
@@ -276,7 +286,7 @@ class InputEngine:
     def _function_actions(self) -> list[Action]:
         acts: list[Action] = []
 
-        def add(name: str, label: str, p: float, prior=None, essential=True, hint=""):
+        def add(name: str, label: str, p: float, prior=None, essential=True, hint="", near=False):
             acts.append(
                 Action(
                     id=f"fn:{name}",
@@ -286,12 +296,25 @@ class InputEngine:
                     value=name,
                     prior=prior,
                     hint=hint,
+                    near=near,
                 )
             )
 
         add("mode", "中" if self.mode == "chinese" else "英", 0.05, (0, 0), hint="中英")
         add("shift", "ABC" if self.shift else "abc", 0.03, (0, 1), hint="大小写")
-        add("backspace", "⌫", 0.16 if self.preedit else 0.04, (0, 7), hint="退格")
+        # On the number/symbol layers every key has the same probability, so
+        # the ring is spent on equivalent digits.  Deleting a mistyped digit is
+        # far more likely than a particular digit, so keep ⌫ one arrow away.
+        # Its probability stays low: Enter must still insert a digit/symbol,
+        # not delete one.
+        add(
+            "backspace",
+            "⌫",
+            0.16 if self.preedit else 0.04,
+            (0, 7),
+            hint="退格",
+            near=self.layer != "letters" and not self.preedit,
+        )
         add("space", "空格", 0.14 if self.preedit else 0.05, (4, 3))
         add("enter", "换行", 0.03, (4, 7))
         if self.layer == "letters":
@@ -421,7 +444,16 @@ class InputEngine:
         src = self.source
         kind = "candidate" if self.preedit else "association"
         prefix = "cand" if self.preedit else "assoc"
-        nav = Action(
+
+        # The full page is a browse mode, so the way out must be cheap:
+        #   0 收起 (focus, Enter)   1 下一页 (one arrow right)
+        #   8 上一页 (one arrow down)
+        # Candidates fill everything else.  ``menu/page_size`` is 37 so a whole
+        # RIME page always fits in those 37 cells; a bigger page size would
+        # silently skip the candidates that do not fit when 下一页 advances
+        # RIME's own menu.
+        cells: list[Optional[Action]] = [None] * CELLS
+        cells[0] = Action(
             id="fn:collapse",
             kind="function",
             label="收起",
@@ -429,40 +461,39 @@ class InputEngine:
             value="collapse",
             hint="返回",
         )
-        page = Action(
-            id="fn:page_next",
-            kind="function",
-            label="下一页",
-            p=0.9,
-            value="page_next",
-            hint="PageDown",
-        )
-        pool: list[Action] = []
-        for i, cand in enumerate(src[: 38 if len(src) > 38 else 39]):
-            pool.append(
-                Action(
-                    id=f"{prefix}:{i}",
-                    kind=kind,
-                    label=cand.text,
-                    p=1.0 / (i + 1),
-                    value=cand.text,
-                    hint=cand.comment or f"{i + 1}",
-                    index=i,
-                )
+        if not self.is_last_page:
+            cells[1] = Action(
+                id="fn:page_next",
+                kind="function",
+                label="下一页",
+                p=0.9,
+                value="page_next",
+                hint="PageDown",
             )
-        pool.append(nav)
-        if len(src) > 39:
-            pool = pool[:-1] + [page, nav] if len(pool) >= 39 else pool + [page]
-        while len(pool) < CELLS:
-            pool.append(
-                Action(
-                    id=f"inert:full:{len(pool)}",
-                    kind="inert",
-                    label="",
-                    inert=True,
-                )
+        if self.page_no > 0:
+            cells[8] = Action(
+                id="fn:page_prev",
+                kind="function",
+                label="上一页",
+                p=0.9,
+                value="page_prev",
+                hint="PageUp",
             )
-        return pool[:CELLS]
+
+        slots = [i for i, cell in enumerate(cells) if cell is None]
+        for offset, cand in enumerate(src[: len(slots)]):
+            cells[slots[offset]] = Action(
+                id=f"{prefix}:{offset}",
+                kind=kind,
+                label=cand.text,
+                p=1.0 / (offset + 1),
+                value=cand.text,
+                hint=cand.comment or f"{offset + 1}",
+                index=offset,
+            )
+        for cell in slots[len(src) :]:
+            cells[cell] = Action(id=f"inert:full:{cell}", kind="inert", label="", inert=True)
+        return cells  # type: ignore[return-value]
 
     # ------------------------------------------------------------------
     # layout

@@ -284,9 +284,14 @@ let socket: WebSocket | null = null;
 let retry = 0;
 
 // Debug/demo hook: ?auto=nihao! types n,i,h,a,o and presses Enter.
+// With commas, each token is an action id instead: ?auto=yi,fn:expand,fn:fullpage
 // Handy for screenshots and for rehearsing the five-key flow.
 const autoParam = new URLSearchParams(location.search).get("auto");
-let autoQueue: string[] | null = autoParam ? [...autoParam] : null;
+let autoQueue: string[] | null = autoParam
+  ? autoParam.includes(",")
+    ? autoParam.split(",")
+    : [...autoParam]
+  : null;
 let autoBusy = false;
 
 function pumpAuto(state: Snapshot) {
@@ -297,9 +302,11 @@ function pumpAuto(state: Snapshot) {
     send({ type: "key", key: "enter" });
     return;
   }
-  const ch = autoQueue[0];
-  if (ch === undefined) return;
-  const target = state.cells.find((c) => c.id === `letter:${ch}`);
+  const token = autoQueue[0];
+  if (token === undefined) return;
+  const target =
+    state.cells.find((c) => c.id === token) ??
+    state.cells.find((c) => c.id === `letter:${token}`);
   if (!target) return;
   autoQueue.shift();
   autoBusy = true;

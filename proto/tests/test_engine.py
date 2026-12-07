@@ -10,6 +10,7 @@ BACKEND = Path(__file__).resolve().parents[1] / "backend"
 sys.path.insert(0, str(BACKEND))
 
 from engine import InputEngine  # noqa: E402
+from engine import FULLPAGE_CANDIDATES  # noqa: E402
 from layout import cell_xy  # noqa: E402
 from pinyin_model import PinyinLetterModel  # noqa: E402
 from rime_bridge import RimeBridge  # noqa: E402
@@ -160,11 +161,44 @@ class TestEngine(unittest.TestCase):
         tap(self.engine, "fn:fullpage")
         self.assertTrue(self.engine.fullpage)
         self.assertEqual(self.engine.focus, 0)
-        self.assertEqual(sum(1 for a in self.engine.cells if a.kind == "candidate"), 38)
+        # Enter is the way out, not a candidate: browsing a whole page must not
+        # trap the user 10 arrows away from 收起.
+        self.assertEqual(self.engine.cells[self.engine.focus].id, "fn:collapse")
+        self.assertEqual(
+            sum(1 for a in self.engine.cells if a.kind == "candidate"),
+            FULLPAGE_CANDIDATES,
+        )
         tap(self.engine, "fn:collapse")
         self.assertFalse(self.engine.fullpage)
         self.assertTrue(self.engine.preedit)
         self.assertTrue(any(a.kind == "letter" for a in self.engine.cells))
+
+    def test_fullpage_paging_covers_a_whole_rime_page(self) -> None:
+        for ch in "yi":
+            tap(self.engine, f"letter:{ch}")
+        for _ in range(3):
+            tap(self.engine, "fn:expand")
+        tap(self.engine, "fn:fullpage")
+
+        ctx = self.bridge.get_context(self.engine.sid)
+        self.assertFalse(ctx.is_last_page, "yi should have more than one page")
+        first = [a.value for a in self.engine.cells if a.kind == "candidate"]
+        # The view must show exactly one RIME page; showing fewer is what made
+        # 下一页 skip the leftover candidates.
+        self.assertEqual(len(first), ctx.page_size)
+        self.assertEqual(self.engine.cells[1].id, "fn:page_next")
+        self.assertFalse(any(a.id == "fn:page_prev" for a in self.engine.cells))
+
+        tap(self.engine, "fn:page_next")
+        second = [a.value for a in self.engine.cells if a.kind == "candidate"]
+        self.assertTrue(second)
+        self.assertEqual(self.engine.page_no, 1)
+        self.assertEqual(self.engine.cells[8].id, "fn:page_prev")
+
+        tap(self.engine, "fn:page_prev")
+        back = [a.value for a in self.engine.cells if a.kind == "candidate"]
+        self.assertEqual(self.engine.page_no, 0)
+        self.assertEqual(back, first)
 
     def test_layer_switch_and_digit_insert(self) -> None:
         tap(self.engine, "fn:digits")
@@ -173,6 +207,17 @@ class TestEngine(unittest.TestCase):
         self.assertEqual(self.engine.committed, "1")
         tap(self.engine, "fn:letters")
         self.assertEqual(self.engine.layer, "letters")
+
+    def test_backspace_is_one_arrow_away_on_number_layers(self) -> None:
+        for entry, layer in (("fn:digits", "digits"), ("fn:symbols", "symbols")):
+            tap(self.engine, entry)
+            self.assertEqual(self.engine.layer, layer)
+            # Enter must insert a digit/symbol; ⌫ is only next to the focus.
+            self.assertNotEqual(self.engine.cells[self.engine.focus].id, "fn:backspace")
+            row, col = cell_xy(find(self.engine, "fn:backspace"))
+            frow, fcol = cell_xy(self.engine.focus)
+            self.assertLessEqual(abs(row - frow) + abs(col - fcol), 1)
+            tap(self.engine, "fn:letters")
 
     def test_english_mode(self) -> None:
         tap(self.engine, "fn:mode")

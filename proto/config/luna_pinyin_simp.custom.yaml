@@ -1,16 +1,19 @@
 # Applied to luna_pinyin_simp by RIME's custom-patch mechanism.
 # This file is installed into rime/user_proto by setup_user_proto.py.
 patch:
-  # One RimeGetContext call returns a whole "page" of candidates.
-  # The prototype maps a page to its 40-cell full-page view.
-  "menu/page_size": 50
+  # One RimeGetContext call returns a whole "page" of candidates.  The
+  # full-page view is a 8x5 grid with 收起 / 下一页 / 上一页 in three cells, so
+  # a page must be at most 37 candidates.  Keeping page_size larger would make
+  # 下一页 skip the candidates that did not fit on the grid.
+  "menu/page_size": 37
 
   # librime-predict
   "engine/processors/@before 0": predictor
   "engine/translators/@before 0": predict_translator
   "switches/@after last": { name: prediction, states: [关闭预测, 开启预测], reset: 1 }
   "predictor/db": predict.db
-  # Match page_size so a prediction round does not silently open a second page.
+  # Keep the predictor's candidate count above page_size: extra predictions
+  # simply go on a second page that 下一页 can reach.
   "predictor/max_candidates": 50
   "predictor/max_iterations": 1
 
