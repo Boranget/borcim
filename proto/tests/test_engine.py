@@ -246,7 +246,7 @@ class TestEngine(unittest.TestCase):
             frow, fcol = cell_xy(self.engine.focus)
             self.assertLessEqual(abs(row - frow) + abs(col - fcol), limit)
             if layer == "digits":
-                self.assertEqual((row, col), (1, 5))
+                self.assertEqual((row, col), (1, 1))
             tap(self.engine, "fn:letters")
 
     def test_english_mode(self) -> None:
@@ -276,6 +276,9 @@ class TestEngine(unittest.TestCase):
         self.assertEqual(self.engine.focus, 11)
         for ch, cell in (("1", 2), ("2", 3), ("5", 11), ("9", 20), ("0", 27)):
             self.assertEqual(self.engine.cells[cell].id, f"dig:{ch}")
+        # The arithmetic block is fixed too, so nothing moves under the thumb.
+        for ch, cell in (("+", 5), ("=", 14), (":", 23), ("(", 34)):
+            self.assertEqual(self.engine.cells[cell].id, f"dig:{ch}")
 
         self.engine.key("enter")
         self.assertEqual(self.engine.committed, "5")
@@ -284,11 +287,27 @@ class TestEngine(unittest.TestCase):
         self.assertEqual(self.engine.cells[3].id, "dig:2")
         self.engine.key("enter")
         self.assertEqual(self.engine.committed, "52")
+        self.assertEqual(self.engine.cells[11].id, "dig:5")
 
         # Switching back restores the letters; the pad is only a digit layer.
         tap(self.engine, "fn:letters")
         self.assertEqual(self.engine.layer, "letters")
         self.assertIn("letter:a", [a.id for a in self.engine.cells])
+
+    def test_keypad_survives_a_live_composition(self) -> None:
+        # Candidates keep flowing while the pad is up; 收起 wants cell (0,2),
+        # which 1 owns, so it must stay movable instead of taking the cell.
+        tap(self.engine, "letter:n")
+        tap(self.engine, "fn:digits")
+        self.assertEqual(self.engine.layer, "digits")
+        self.assertEqual(self.engine.cells[2].id, "dig:1")
+        self.assertEqual(self.engine.focus, 11)
+        self.engine.reveal = 10
+        self.engine._reflow()
+        self.assertIn("fn:collapse", [a.id for a in self.engine.cells])
+        self.assertEqual(self.engine.cells[2].id, "dig:1")
+        self.assertNotEqual(find(self.engine, "fn:collapse"), 2)
+        tap(self.engine, "fn:letters")
 
 
 if __name__ == "__main__":

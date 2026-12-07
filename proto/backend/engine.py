@@ -56,19 +56,38 @@ PUNCTUATION = [
 
 DIGIT_SYMBOLS = list("0123456789") + list("+-*/=.,:;()%$@#&")
 
-# The number layer is a phone keypad: 1-9 in a 3x3 block with 0 underneath.
-# Digits keep these cells through every reflow so a user who knows where 5 is
-# does not have to read the grid; arithmetic symbols flow around them.
+# The number layer is a phone keypad: 1-9 in a 3x3 block with 0 underneath,
+# and a fixed arithmetic/punctuation block around it.  Every key keeps its cell
+# through every reflow so a user who knows where 5 is does not have to read the
+# grid; the symbol layer keeps its soft layout because there every key is
+# equally likely and ⌫ is more useful next to the focus.
 DIGIT_CELLS = {
     "1": (0, 2), "2": (0, 3), "3": (0, 4),
     "4": (1, 2), "5": (1, 3), "6": (1, 4),
     "7": (2, 2), "8": (2, 3), "9": (2, 4),
     "0": (3, 3),
+    "+": (0, 5), "-": (0, 6), "*": (0, 7),
+    "/": (1, 5), "=": (1, 6), "%": (1, 7),
+    ".": (2, 5), ",": (2, 6), ":": (2, 7),
+    ";": (3, 0), "$": (3, 4), "@": (3, 5), "#": (3, 6), "&": (3, 7),
+    "(": (4, 2), ")": (4, 4),
 }
 DIGIT_FOCUS = cell_index(1, 3)  # the 5 key
-DIGIT_BACKSPACE = cell_index(1, 5)  # just right of 6, two arrows from 5
+DIGIT_BACKSPACE = cell_index(1, 1)  # left of 4, two arrows from 5
 
 SYMBOLS = list("，。？！、：；“”‘’（）《》【】…—·～￥") + list("+-*/=@#$%&_|\\<>~^`")
+
+# Where each symbol prefers to sit on the symbol layer.  All symbols have the
+# same probability, so without a prior they follow the focus and the whole grid
+# reshuffles on every punctuation press.  These cells avoid the function keys'
+# homes; the list wraps, so the few symbols that do not fit still get a prior.
+SYMBOL_PRIOR_CELLS = [
+    (0, 2), (0, 3), (0, 4), (0, 5), (0, 6),
+    (1, 0), (1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6), (1, 7),
+    (2, 1), (2, 2), (2, 3), (2, 4), (2, 5), (2, 6), (2, 7),
+    (3, 0), (3, 1), (3, 2), (3, 3), (3, 4), (3, 5), (3, 6), (3, 7),
+    (4, 2), (4, 4), (4, 5), (4, 6),
+]
 
 ENGLISH_FREQ = {
     "e": 12.7, "t": 9.1, "a": 8.2, "o": 7.5, "i": 7.0, "n": 6.7,
@@ -307,6 +326,10 @@ class InputEngine:
 
     def _function_actions(self) -> list[Action]:
         acts: list[Action] = []
+        # Cells the keypad already owns.  A function key whose soft prior lands
+        # on one of them keeps its prior but stays movable; fixing it would give
+        # the layer two owners for the same cell (e.g. 收起 and 1).
+        taken = {cell_index(*cell) for cell in DIGIT_CELLS.values()}
 
         def add(
             name: str,
@@ -318,6 +341,14 @@ class InputEngine:
             near=False,
             fixed=None,
         ):
+            # On the keypad layer every function key also keeps its home, so a
+            # digit press never moves anything the user is looking at.
+            if fixed is None and self.layer == "digits" and prior is not None:
+                cell = cell_index(*prior)
+                if cell not in taken:
+                    fixed = cell
+            if fixed is not None:
+                taken.add(fixed)
             acts.append(
                 Action(
                     id=f"fn:{name}",
@@ -419,9 +450,16 @@ class InputEngine:
 
     def _symbol_actions(self) -> list[Action]:
         out = []
-        for ch in SYMBOLS:
+        for i, ch in enumerate(SYMBOLS):
             out.append(
-                Action(id=f"sym:{ch}", kind="symbol", label=ch, p=0.06, value=ch)
+                Action(
+                    id=f"sym:{ch}",
+                    kind="symbol",
+                    label=ch,
+                    p=0.06,
+                    value=ch,
+                    prior=SYMBOL_PRIOR_CELLS[i % len(SYMBOL_PRIOR_CELLS)],
+                )
             )
         return out
 
