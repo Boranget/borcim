@@ -2,7 +2,8 @@
 
 The simulated user knows what they want to type and can read the grid:
 
-* if a completion bubble continues the target it is accepted;
+* if a completion or RIME association bubble continues the target it is
+  accepted;
 * otherwise the next character is typed by pinyin: navigate to each letter,
   Enter, then choose the candidate that matches the character.
 
@@ -148,7 +149,8 @@ def select_candidate(driver: Driver, text: str) -> str | None:
     return text
 
 
-def accept_completion(driver: Driver, target: str) -> str | None:
+def accept_suggestion(driver: Driver, target: str) -> tuple[str, str] | None:
+    """Accept a completion or RIME association that continues the target."""
     engine = driver.engine
     remaining = target[len(engine.committed) :] if target.startswith(engine.committed) else ""
     if not remaining:
@@ -156,14 +158,14 @@ def accept_completion(driver: Driver, target: str) -> str | None:
     options = [
         a
         for a in engine.cells
-        if a.kind == "completion" and remaining.startswith(a.value)
+        if a.kind in ("completion", "association") and remaining.startswith(a.value)
     ]
     if not options:
         return None
-    best = max(options, key=lambda a: len(a.value))
+    best = max(options, key=lambda a: (len(a.value), a.kind == "completion"))
     if not driver.go_tracked(best.id, "completion"):
         return None
-    return best.value
+    return best.kind, best.value
 
 
 def type_sentence(
@@ -179,10 +181,11 @@ def type_sentence(
         if not remaining:
             break
 
-        if progress := accept_completion(driver, target):
-            notes.append(f"completion +{progress}")
+        if progress := accept_suggestion(driver, target):
+            kind, text = progress
+            notes.append(f"{kind} +{text}")
             if verbose:
-                print(f"    completion +{progress!r} -> {engine.committed!r}")
+                print(f"    {kind} +{text!r} -> {engine.committed!r}")
             continue
 
         if not chinese_char(char):
@@ -214,7 +217,7 @@ def run(store: CompletionStore | None, sentences: list[str], verbose: bool) -> N
     setup_user_proto()
     model = PinyinLetterModel.from_dict()
     bridge = RimeBridge()
-    header = f"{'target':24s} {'ok':2s} {'keys':>4s} {'arrows':>6s} {'letters':>7s} {'cands':>5s} {'compl':>5s}  text"
+    header = f"{'target':24s} {'ok':2s} {'keys':>4s} {'arrows':>6s} {'letters':>7s} {'cands':>5s} {'sugg':>5s}  text"
     print(header)
     print("-" * len(header))
     try:
