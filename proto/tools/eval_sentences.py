@@ -253,6 +253,8 @@ def run(store, sentences: list[str], verbose: bool) -> None:
     header = f"{'target':24s} {'ok':2s} {'keys':>4s} {'arrows':>6s} {'letters':>7s} {'cands':>5s} {'sugg':>5s} {'ai':>4s}  text"
     print(header)
     print("-" * len(header))
+    totals = {"keys": 0, "arrows": 0, "letters": 0, "cands": 0, "sugg": 0, "ai": 0}
+    passed = 0
     try:
         for sentence in sentences:
             sid = bridge.create_session()
@@ -267,10 +269,23 @@ def run(store, sentences: list[str], verbose: bool) -> None:
                 )
                 if notes:
                     print(f"    notes: {'; '.join(notes)}")
+                passed += ok
+                totals["keys"] += driver.keys
+                totals["arrows"] += driver.arrows
+                totals["letters"] += driver.letter_arrows
+                totals["cands"] += driver.candidate_arrows
+                totals["sugg"] += driver.completion_arrows
+                totals["ai"] += driver.ai_chars
             finally:
                 bridge.destroy_session(sid)
     finally:
         bridge.finalize()
+    print("-" * len(header))
+    print(
+        f"{'TOTAL':24s} {passed:2d} {totals['keys']:4d} {totals['arrows']:6d} "
+        f"{totals['letters']:7d} {totals['cands']:5d} {totals['sugg']:5d} "
+        f"{totals['ai']:4d}  / {len(sentences)} sentences"
+    )
 
 
 def main() -> None:
