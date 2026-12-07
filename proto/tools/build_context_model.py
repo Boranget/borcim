@@ -45,8 +45,13 @@ TOP_K_BI = 5
 # builder's memory without bound; the cap is far above the number of pairs that
 # survive pruning.
 MIN_BI_COUNT = 20
-BI_MAX = 1_000_000
-BI_ROWS = 60_000
+# A 20M-utterance corpus reaches the pair cap in the first few million lines;
+# 600k distinct pairs (about 300 MB of counters) is enough to find the common
+# transitions without risking the builder's memory.  The shipped table keeps
+# only the 10k most frequent rows: beyond that the extra rows changed no
+# measured first-letter arrow, and 300 KiB is friendlier to the Android asset.
+BI_MAX = 600_000
+BI_ROWS = 10_000
 
 
 def char_initials():
