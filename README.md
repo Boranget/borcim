@@ -215,6 +215,11 @@ python proto/tools/build_context_model.py .cache/lccc_base_train.jsonl.gz
 语言理解的跳转上；句首从 2.0 降到 1.1 次。`BORCIM_CONTEXT_MODEL=<path>` 可以
 换一份模型做 A/B。
 
+上下文还用来重排候选 / 联想气泡：`_context_boost` 给每个气泡按
+`P(首字母|前文) / P(首字母)` 加权（0.6–2.0），贴合同一句子的联想被拉向焦点。
+同一个拼音下的候选共享首字母，所以这一步主要作用于提交后的联想气泡；同音字
+候选的上下文重排需要词级打分，仍列在「已知限制」里。
+
 构建语料时顺带修掉一个老 bug：`pinyin_model` 之前按「第一次出现的读音」建
 `initials`，而 luna_pinyin 把 `我 e 0%` 排在 `我 wo 100%` 前面，于是「我」的
 首字母被记成 e，RIME 联想词的首字母加权也跟着错。现在按第三列的读音权重取

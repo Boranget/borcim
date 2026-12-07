@@ -279,12 +279,42 @@ class InputEngine:
             mixed[ch] = mixed.get(ch, 0.0) + 0.45 * value / total
         return mixed
 
+    def _context_boost(self, texts: list[str]) -> list[float]:
+        """Per-candidate multiplier from P(first letter | context) / P(letter).
+
+        RIME already orders candidates by frequency and pinyin match; what it
+        cannot know is the sentence so far.  The corpus model knows which
+        initials tend to follow the committed text, so a prediction that fits
+        the context is pulled toward the focus.  Within one pinyin composition
+        all candidates share an initial, so this mostly helps associations
+        (after a commit) and only mildly nudges candidate bubbles.
+        """
+        if self.mode != "chinese":
+            return [1.0] * len(texts)
+        dist = self.context.distribution(self.committed[: self.cursor])
+        if not dist:
+            return [1.0] * len(texts)
+        base = self.context.global_probs()
+        out: list[float] = []
+        for text in texts:
+            initial = self.model.initial_of(text)
+            prior = base.get(initial, 0.0) if initial else 0.0
+            if not initial or prior <= 0 or initial not in dist:
+                out.append(1.0)
+                continue
+            ratio = dist[initial] / prior
+            out.append(max(0.6, min(2.0, ratio**0.35)))
+        return out
+
     def _source_actions(self, total_p: float) -> list[Action]:
         items = self.source
         n = min(len(items), self.reveal)
         if n <= 0:
             return []
         raw = {i: math.exp(-i / 2.6) for i in range(n)}
+        boost = self._context_boost([items[i].text for i in range(n)])
+        if any(abs(b - 1.0) > 1e-6 for b in boost):
+            raw = {i: value * boost[i] for i, value in raw.items()}
         norm = _normalise({str(i): v for i, v in raw.items()}, total_p)
         kind = "candidate" if self.preedit else "association"
         prefix = "cand" if self.preedit else "assoc"

@@ -294,6 +294,20 @@ class TestEngine(unittest.TestCase):
         self.assertEqual(self.engine.layer, "letters")
         self.assertIn("letter:a", [a.id for a in self.engine.cells])
 
+    def test_context_boost_prefers_the_expected_initial(self) -> None:
+        # 今天 is followed by t-initial words far more often than w-initial
+        # ones in this toy corpus; 明 is unknown and keeps its neutral weight.
+        self.engine.context = ContextModel(
+            uni={"天": {"t": 50, "w": 2}},
+            overall={"t": 10, "w": 10},
+        )
+        self.engine.committed = "今天"
+        self.engine.cursor = 2
+        boost = self.engine._context_boost(["天气", "我们", "明天"])
+        self.assertGreater(boost[0], 1.0)
+        self.assertLess(boost[1], 1.0)
+        self.assertAlmostEqual(boost[2], 1.0)
+
     def test_keypad_survives_a_live_composition(self) -> None:
         # Candidates keep flowing while the pad is up; 收起 wants cell (0,2),
         # which 1 owns, so it must stay movable instead of taking the cell.
