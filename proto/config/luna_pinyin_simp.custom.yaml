@@ -7,6 +7,11 @@ patch:
   # 下一页 skip the candidates that did not fit on the grid.
   "menu/page_size": 37
 
+  # Domain vocabulary from Sogou cell dictionaries.  The wrapper table imports
+  # the stock luna_pinyin plus the generated borcim.extra; with no vocabulary
+  # installed it behaves exactly like luna_pinyin.
+  "translator/dictionary": luna_pinyin.borcim
+
   # librime-predict
   "engine/processors/@before 0": predictor
   "engine/translators/@before 0": predict_translator

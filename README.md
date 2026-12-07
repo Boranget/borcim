@@ -19,6 +19,9 @@
 - **可重复功能键**：退格、展开按一次后会留在焦点格，连续按 Enter 即可连续删除/
   继续展开，不必每次重新找键。
 - RIME 简体拼音（`luna_pinyin_simp`）+ `predict.db` 联想 + octagram 语言模型。
+- 候选带真实词频：jieba 常用词 + 搜狗细胞词库（影视/明星/音乐/动漫/网游/
+  日常/饮食/城市），`yiyuan`→医院、`bilibili`→哔哩哔哩，不再按 Unicode 排成
+  「义园」。
 - 8 列 × 5 行 = 40 格；字母 / 数字 / 符号三层，字母层始终保留全部 26 个字母。
 - 字号按格子尺寸自动计算：同一个界面在 57px（1280×720、150% 缩放）到
   140px（1080p）的格子里都不截断；长候选/联想自动折成 2～3 行而不是缩成小字。
@@ -33,6 +36,9 @@
 ## 快速开始
 
 需要 Python 3.12、Node 18+，以及仓库里的 `rime/` 运行时。
+
+词库已经生成好并随仓库提交（`proto/data/vocab.json.gz`），正常启动不需要
+额外依赖；只有重建词库时才要 `pip install jieba pypinyin`。
 
 可选的小模型补全需要 `onnxruntime`、`tokenizers`，以及
 `models/qwen2.5-0.5b/onnx/model_q4f16.onnx`（约 483 MB，git 忽略）。没有模型
@@ -193,6 +199,57 @@ python proto/tools/build_context_model.py .cache/lccc_base_train.jsonl.gz
 首字母被记成 e，RIME 联想词的首字母加权也跟着错。现在按第三列的读音权重取
 主导读音：我→w、行→x、长→c、重→z、地→d。
 
+## 词库：搜狗细胞词库（RIME 候选）
+
+候选词原来只来自 luna_pinyin：它没有词频，多字词按 Unicode 排序，于是
+`yiyuan` 的第一候选是「义园」、`chaoshi` 是「朝士」，`bilibili` 根本进不了
+候选。手写一份影视/游戏/日常词表不现实，所以词库改为「常用词频 + 领域词库」
+两层：
+
+| 来源 | 作用 | 规模 |
+| --- | --- | --- |
+| jieba `dict.txt` 语料频次 | 常用词的真实权重（医院、电影、旅游…） | 取前 45,000 |
+| luna_pinyin 自带多字词 | 低权重兜底，保住 jieba 计数很低的词 | 20,659 |
+| 搜狗细胞词库镜像 `zispace/ciku-ime-sogou` | 影视 / 明星 / 音乐 / 动漫 / 网游 / 日常 / 饮食 / 城市 | 约 220,000 |
+
+镜像里每个 `.txt` 就是一本词库（`词<TAB>拼音<TAB>权重`），拼音是作者标好的，
+不用猜多音字；但大多数文件的第三列只是字母序，所以不能按它挑词。现在的规则：
+
+- 500 行以内的小词库整本收（一本一个电影/游戏/动漫，精确且便宜）；
+- 大词库只收 `build_vocab.py` 里点名的几本（影视大全、明星、动漫、日常、
+  饮食、景区/医院/高校、原神），避免尾部的大量一次性人名；
+- 拼音必须能拆成「字数个」luna_pinyin 单字音节（424 个），否则丢弃；
+- 常用词用 pypinyin 读音（银行→yin hang、行业→hang ye），领域词用词库读音；
+- 权重分三层：常用词 = jieba 频次；luna_pinyin 自带多字词 = 2；只在词库里
+  出现的词 = 1。同一拼音下，精选词永远压过领域词，领域词只在该词缺席时补位；
+- 同一个词出现在多处时保留较大的权重。
+
+```
+python -X utf8 proto/tools/fetch_vocab.py    # 稀疏 clone 镜像到 .cache/ciku
+python -X utf8 proto/tools/build_vocab.py    # -> proto/data/vocab.json.gz
+python -X utf8 proto/tools/build_vocab.py --stats
+```
+
+`setup_user_proto.py` 启动时把 `vocab.json.gz` 展开成
+`rime/user_proto/borcim.extra.dict.yaml`；`proto/config/luna_pinyin.borcim.dict.yaml`
+把它和 luna_pinyin 一起 import，`luna_pinyin_simp.custom.yaml` 再把 translator
+指到这张合并表。`BORCIM_VOCAB=0` 会写一张空表，用于 A/B。
+
+`proto/tools/eval_vocab.py` 量的是「词在自己的拼音下排第几」：
+
+| | 关（原版 luna_pinyin） | 开 |
+| --- | --- | --- |
+| 常用词第一候选 | 14 / 54 | 49 / 54 |
+| 常用词进环（≤5） | 16 / 54 | 53 / 54 |
+| 常用词平均排名 | 703 | 18.6 |
+| 领域词第一候选 | 0 / 21 | 15 / 21 |
+| 领域词进环 | 0 / 21 | 18 / 21 |
+
+词库是 2015 年前后的快照，所以《庆余年》《流浪地球》《孤勇者》这类新作品
+不在里面；这不是管线的 bug，补新词只需往 `FILES` 加一本词库或加一行短语库。
+「买菜」则是另一个方向的空洞：jieba 只计数 3 次、镜像里也没有，评测里保留它
+就是为了标出词库的边界。
+
 ## 本地小模型补全（异步）
 
 `proto/backend/llm.py` 用仓库里的 Qwen2.5-0.5B（ONNX q4f16，CPU）做第二路
@@ -254,6 +311,7 @@ proto/backend/
   server.py            FastAPI + WebSocket，每个连接一个 RIME session
 proto/data/phrases.json  TV 场景短语库（可手工扩充）
 proto/data/context_model.json.gz  LCCC 训练的首字母上下文模型（126 KiB）
+proto/data/vocab.json.gz  搜狗细胞词库 + jieba 频次（约 27.7 万词，3.4 MB）
 proto/frontend/
   src/main.ts          渲染 40 格、处理五键、WebSocket 重连
   src/style.css        10-foot 深色 UI，候选/联想/补全/字母/功能键配色
@@ -263,6 +321,9 @@ proto/tools/eval_sentences.py  五键输入成本评测（RIME vs 补全）
 proto/tools/eval_first_letters.py  每个词首字母的排名 / 方向键成本
 proto/tools/eval_llm.py        小模型在真实句子停顿处的命中率 / 延迟
 proto/tools/build_context_model.py  语料 → proto/data/context_model.json.gz
+proto/tools/fetch_vocab.py      稀疏 clone 搜狗细胞词库镜像
+proto/tools/build_vocab.py      词库镜像 + jieba → proto/data/vocab.json.gz
+proto/tools/eval_vocab.py       常用词 / 领域词在候选里的排名
 proto/config/          RIME 的 *.custom.yaml
 rime/                  本地 RIME 运行时 + 数据（git 忽略）
 models/                本地 ONNX 模型（git 忽略）
@@ -330,6 +391,7 @@ python proto/tools/shot.py "http://127.0.0.1:8000/?auto=nihao%21" shot.png
 - [x] M3.5 上下文短语补全 + 焦点四格预留 + 可重复功能键 + 成本评测
 - [x] M4 异步小模型补全（Qwen2.5-0.5B ONNX）+ 去抖 / 最新上下文 / 焦点保护
 - [x] M4.5 词级首字母上下文模型（LCCC 计数模型：句首 / 上一字 → 首字母）
+- [x] M4.6 词库：搜狗细胞词库 + jieba 频次，候选不再按 Unicode 排序
 - [ ] M5 Android TV 10-foot UI + 真遥控器按键映射
 - [ ] M6 个性化：按用户历史调整字母 / 候选 / 联想概率
 
@@ -343,5 +405,7 @@ python proto/tools/shot.py "http://127.0.0.1:8000/?auto=nihao%21" shot.png
 - 0.5B 模型在库外停顿处命中率约 9%（一次评测），延迟约 2 秒；它只能
   偶尔省一个词，且需要本地 ONNX 运行时和 483 MB 模型。
 - 联想来自 RIME predict，是静态 n-gram；模型补全与联想的排序还没学习。
+- 词库镜像约 2015 年：庆余年 / 流浪地球 / 原神部分角色这类新词可能缺失，
+  需要改 `build_vocab.py` 的 `DIRS` / `FILES` 后重建，或往短语库补一行。
 - 前端只做了键盘可访问性，触屏/鼠标是调试路径。
 - 中文标点、数字层、符号层还是固定小集合，没做频率自适应。

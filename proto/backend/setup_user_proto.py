@@ -7,6 +7,9 @@ Instead we copy it once to ``rime/user_proto`` and point the bridge there.
 from __future__ import annotations
 
 import argparse
+import gzip
+import json
+import os
 import shutil
 from pathlib import Path
 
@@ -15,6 +18,8 @@ RIME = ROOT / "rime"
 SRC = RIME / "user"
 DST = RIME / "user_proto"
 CONFIG = ROOT / "proto" / "config"
+VOCAB = ROOT / "proto" / "data" / "vocab.json.gz"
+VOCAB_TABLE = "borcim.extra.dict.yaml"
 
 # Binary resources RIME resolves from the user dir. They are downloaded into
 # rime/data/ (git-ignored) and copied on setup.
@@ -22,6 +27,51 @@ ASSETS = {
     "predict-official.db": "predict.db",
     "zh-hans-t-essay-bgw-compact.gram": "zh-hans-t-essay-bgw.gram",
 }
+
+
+def _table_header() -> list[str]:
+    return [
+        "---",
+        "name: borcim.extra",
+        'version: "1"',
+        "sort: by_weight",
+        "columns:",
+        "  - text",
+        "  - code",
+        "  - weight",
+        "...",
+        "",
+    ]
+
+
+def install_vocab() -> None:
+    """Expand the shipped word list into a RIME table in the user dir.
+
+    The list is a 3.4 MB gzip in the repo; RIME wants plain text, so the table
+    is generated once per install.  It is skipped when the bytes are already
+    current, which also keeps the build cache valid (RIME rebuilds when the
+    table's mtime moves ahead of the compiled table).
+
+    ``BORCIM_VOCAB=0`` writes an empty table for A/B runs.
+    """
+    dst = DST / VOCAB_TABLE
+    lines = _table_header()
+    enabled = os.environ.get("BORCIM_VOCAB", "1") not in {"0", "false", "off"}
+    if enabled and VOCAB.exists():
+        with gzip.open(VOCAB, "rt", encoding="utf-8") as fh:
+            data = json.load(fh)
+        lines += [
+            f"{word}\t{code}\t{weight}"
+            for word, code, weight in data.get("entries", ())
+        ]
+    text = "\n".join(lines) + "\n"
+    if dst.exists():
+        try:
+            if dst.read_text(encoding="utf-8") == text:
+                return
+        except OSError:
+            pass
+    dst.write_text(text, encoding="utf-8")
 
 
 def install_assets() -> None:
@@ -39,11 +89,14 @@ def install_configs() -> None:
     """Copy prototype patches into the user dir.
 
     RIME only reads ``*.custom.yaml`` from the user directory, so the
-    versioned copies live under ``proto/config`` and get installed here.
+    versioned copies live under ``proto/config`` and get installed here.  The
+    import wrapper is a plain ``.dict.yaml`` and is copied for the same reason.
     """
-    for src in CONFIG.glob("*.custom.yaml"):
-        shutil.copy2(src, DST / src.name)
+    for pattern in ("*.custom.yaml", "*.dict.yaml"):
+        for src in CONFIG.glob(pattern):
+            shutil.copy2(src, DST / src.name)
     install_assets()
+    install_vocab()
 
 
 def setup_user_proto(force: bool = False) -> Path:

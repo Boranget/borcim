@@ -1,0 +1,8 @@
+---
+name: luna_pinyin.borcim
+version: "1"
+sort: by_weight
+import_tables:
+  - luna_pinyin
+  - borcim.extra
+...
