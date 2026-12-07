@@ -72,6 +72,9 @@ class PinyinLetterModel:
     # Character -> pinyin initial, for turning RIME's word predictions into a
     # context-aware first-letter boost.
     initials: dict[str, str] = field(default_factory=dict)
+    # Character -> pronunciation probability of ``initials[ch]``, so a rare
+    # reading listed first (我 e 0%) never wins over the common one (我 wo 100%).
+    initial_weight: dict[str, float] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, path: Path = DEFAULT_DICT) -> "PinyinLetterModel":
@@ -101,9 +104,21 @@ class PinyinLetterModel:
             tokens = code.replace("'", " ").split()
             model.syllables.update(t for t in tokens if t.isalpha())
             if tokens and tokens[0].isalpha():
-                model.starts[tokens[0][0].lower()] += weight
-                if text and text[0] not in model.initials:
-                    model.initials[text[0]] = tokens[0][0].lower()
+                initial = tokens[0][0].lower()
+                model.starts[initial] += weight
+                if text:
+                    ch = text[0]
+                    if len(text) == 1:
+                        # A single character may list several readings with
+                        # their probabilities; keep the dominant one.
+                        if weight > model.initial_weight.get(ch, -1.0):
+                            model.initial_weight[ch] = weight
+                            model.initials[ch] = initial
+                    else:
+                        # Phrase rows are all "100%" and their weights are not
+                        # comparable with the readings above, so they only fill
+                        # characters that have no single-character row.
+                        model.initials.setdefault(ch, initial)
             joined = "".join(tokens)
             model.max_depth = max(model.max_depth, len(joined))
             for i, ch in enumerate(joined):

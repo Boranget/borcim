@@ -33,6 +33,7 @@ from phrases import CompletionStore
 from pinyin_model import PinyinLetterModel
 from rime_bridge import RimeBridge
 from setup_user_proto import setup_user_proto
+import context_model
 import llm
 
 ROOT = BACKEND.parents[1]
@@ -90,11 +91,14 @@ def helpers() -> tuple[RimeBridge, PinyinLetterModel, CompletionStore]:
 @app.get("/api/health")
 def health() -> dict:
     ready = _bridge is not None
+    context = context_model.shared()
     return {
         "ok": True,
         "rime_initialized": ready,
         "has_grammar": (ROOT / "rime" / "data" / "zh-hans-t-essay-bgw-compact.gram").exists(),
         "has_predict": (ROOT / "rime" / "data" / "predict-official.db").exists(),
+        "context_ready": context.ready,
+        "context_rows": len(context),
         "llm": "off"
         if not llm.enabled()
         else (

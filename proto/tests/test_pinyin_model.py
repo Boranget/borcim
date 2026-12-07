@@ -32,6 +32,18 @@ class TestPinyinModel(unittest.TestCase):
         self.assertEqual(self.model.stop_prob("qqqq"), 0.0)
         self.assertEqual(len(self.model.next_probs("qqqq")), 26)
 
+    def test_initials_use_the_dominant_reading(self) -> None:
+        # luna_pinyin lists rare readings first (我 e 0%, 行 hang 8%), and the
+        # model used to keep whichever came first.
+        for ch, initial in {"我": "w", "行": "x", "长": "c", "重": "z", "了": "l"}.items():
+            with self.subTest(ch=ch):
+                self.assertEqual(self.model.initial_of(ch), initial)
+        self.assertGreater(self.model.initial_weight["行"], 0.9)
+
+    def test_every_initial_is_represented(self) -> None:
+        self.assertTrue(set(self.model.start_probs()) <= set("abcdefghijklmnopqrstuvwxyz"))
+        self.assertGreaterEqual(len(self.model.initials), 5000)
+
 
 if __name__ == "__main__":
     unittest.main()

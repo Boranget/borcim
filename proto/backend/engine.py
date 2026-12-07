@@ -19,6 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
+import context_model
 from layout import CELLS, Action, cell_index, fill_grid, neighbour
 from rime_bridge import Context, RimeBridge
 from rime_bridge import XK_BackSpace, XK_Page_Down, XK_Page_Up, XK_space
@@ -97,6 +98,9 @@ class InputEngine:
         self.sid = sid
         self.model = model
         self.store = store
+        # P(first letter | previous characters); a no-op until a corpus has
+        # been built with proto/tools/build_context_model.py.
+        self.context = context_model.shared()
 
         # The host text field, not just this session: Android passes the text
         # around the caret via InputConnection, so completion works on the
@@ -211,9 +215,14 @@ class InputEngine:
                     probs[ch] = probs.get(ch, 0.0) * 1.35
             return _normalise(probs, 0.85)
         if not self.preedit:
-            # Starting a new word: pinyin initials, not English letter
-            # frequency, and RIME's word predictions give a context boost.
-            probs = self.model.start_probs()
+            # Starting a new word: the text already committed selects the
+            # initial (after 我, m for 们/明 is far more likely than s), and
+            # RIME's word predictions give a second, weaker signal.  Without a
+            # corpus model, fall back to the dictionary's syllable initials.
+            before = self.committed[: self.cursor]
+            probs = self.context.distribution(before)
+            if probs is None:
+                probs = self.model.start_probs()
             return _normalise(self._boost_predicted_initials(probs), 0.92)
         # The continuation mass is 1 - P(word ends here). A complete word like
         # "zhonghua" leaves only a fraction for further letters, so its top

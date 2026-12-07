@@ -11,7 +11,8 @@ sys.path.insert(0, str(BACKEND))
 
 from engine import InputEngine  # noqa: E402
 from engine import FULLPAGE_CANDIDATES  # noqa: E402
-from layout import cell_xy  # noqa: E402
+from context_model import ContextModel  # noqa: E402
+from layout import cell_xy, distance  # noqa: E402
 from pinyin_model import PinyinLetterModel  # noqa: E402
 from rime_bridge import RimeBridge  # noqa: E402
 from setup_user_proto import setup_user_proto  # noqa: E402
@@ -81,6 +82,28 @@ class TestEngine(unittest.TestCase):
         self.engine.key("enter")
         self.assertEqual(self.engine.committed, top)
         self.assertFalse(self.engine.preedit)
+
+    def test_context_model_brings_the_next_initial_to_the_ring(self) -> None:
+        # After a commit the preedit is empty, so the only context is the text.
+        # Without a model the grid falls back to "which letters do Chinese
+        # words start with" and m (们/明) can be 17th.
+        self.engine.set_context("我")
+        plain = self.engine._letter_probs()
+        self.engine.context = ContextModel(uni={"我": {"m": 80, "y": 20}})
+        boosted = self.engine._letter_probs()
+        self.assertGreater(boosted["m"], plain["m"])
+        self.engine._reflow()
+        self.assertEqual(self.engine.cells[self.engine.focus].id, "letter:m")
+        self.assertLessEqual(distance(find(self.engine, "letter:m"), self.engine.focus), 1)
+
+    def test_context_model_does_not_touch_letter_continuations(self) -> None:
+        # While composing, only the syllable prefix matters: the context model
+        # must not reorder "ni" -> h/a/u.
+        tap(self.engine, "letter:n")
+        tap(self.engine, "letter:i")
+        self.engine.context = ContextModel(uni={"n": {"z": 1000}})
+        probs = self.engine._letter_probs()
+        self.assertGreater(probs["h"], probs["z"])
 
     def test_commit_produces_associations(self) -> None:
         tap(self.engine, "letter:n")
