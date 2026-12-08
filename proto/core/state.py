@@ -3,6 +3,9 @@
 ``State`` holds exactly what the user has chosen: the text, the mode and layer,
 the shift flag, and the view (ring or full page).  The 40 cells are *not* state
 - they are a projection, rebuilt from ``State + Facts + Config`` every time.
+Two small projection-derived fields do remain: ``anchor`` (the cell the grid is
+centred on, so pure cursor moves do not reflow it) and ``placed`` (the previous
+placement, which layout stability reads).
 
 Two view shapes make illegal combinations unrepresentable.  A ring has a reveal
 step and a focus.  A full page remembers the ring it came from, so collapsing
