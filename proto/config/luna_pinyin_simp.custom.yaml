@@ -20,7 +20,10 @@ patch:
   # Keep the predictor's candidate count above page_size: extra predictions
   # simply go on a second page that 下一页 can reach.
   "predictor/max_candidates": 50
-  "predictor/max_iterations": 1
+  # 0 means "no limit".  With 1 the predictor gave exactly one hop and then
+  # went silent; continuous association needs the next prediction after the
+  # previous one is committed.
+  "predictor/max_iterations": 0
 
   # librime-octagram. The .gram file lives in rime/data/ and is resolved
   # by its base name. Simplified word model from rime-octagram-data.

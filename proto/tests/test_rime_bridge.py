@@ -81,6 +81,28 @@ class TestRimeBridge(unittest.TestCase):
         self.assertTrue(predicted, "RIME predict should offer associations after a commit")
         self.assertIn("的", predicted, f"predictions were: {predicted}")
 
+    def test_prediction_continues_after_selecting_one(self) -> None:
+        """Selecting an association must produce the next association.
+
+        ``predictor/max_iterations: 1`` used to stop after a single hop.
+        """
+        self.bridge.type_text(self.sid, "wo")
+        ctx = self.bridge.get_context(self.sid)
+        texts = [c.text for c in ctx.candidates]
+        self.assertTrue(self.bridge.select_candidate(self.sid, texts.index("我")))
+        self.assertEqual(self.bridge.get_commit(self.sid), "我")
+
+        predicted = [c.text for c in self.bridge.get_context(self.sid).candidates]
+        self.assertIn("的", predicted, f"predictions were: {predicted}")
+        self.assertTrue(self.bridge.select_candidate(self.sid, predicted.index("的")))
+        self.assertEqual(self.bridge.get_commit(self.sid), "的")
+
+        following = [c.text for c in self.bridge.get_context(self.sid).candidates]
+        self.assertTrue(
+            following,
+            "continuous prediction should offer a word after 我 -> 的",
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

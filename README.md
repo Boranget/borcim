@@ -248,6 +248,8 @@ RIME 要点：
 - `menu/page_size: 37`，一页候选正好铺满全页视图剩下的 37 格。
 - 联想用 `predict.db`，octagram 用 `zh-hans-t-essay-bgw.gram`，都要在
   `rime/user_proto/` 里。
+- `predictor/max_iterations: 0` 才允许连续联想；设成 `1` 只会联想一步。
+  词库里没有后续的词（比如“一个”后面没有条目）时，联想会自然停止。
 
 ## 目录
 
