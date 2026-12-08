@@ -1,8 +1,8 @@
 """Domain ports.
 
 The core package depends on nothing here; these protocols describe what the
-composition root must provide.  Adapters (RIME, direct typing, phrase library,
-Qwen, the pinyin model) implement them, and tests substitute fakes.
+composition root must provide.  Adapters (RIME, phrase library, Qwen, the pinyin
+model) implement them, and tests substitute fakes.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from core.facts import Candidate, Composition, Suggestion
 
 
 class CompositionBackend(Protocol):
-    """A stateful text composition (RIME, or direct typing for English)."""
+    """A stateful Chinese composition (the domain types English directly)."""
 
     def press(self, key: str, ch: str = "") -> str | None:
         """Type a letter (``key="letter"``), backspace, or space.

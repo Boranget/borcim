@@ -26,7 +26,6 @@ from core.config import ConfigError
 ROOT = Path(__file__).resolve().parents[2]
 PROTO = ROOT / "proto"
 CONFIG_DIR = PROTO / "config"
-METRICS = PROTO / "metrics.jsonl"
 
 _PAGE_SIZE = re.compile(r'"?menu/page_size"?\s*:\s*(\d+)')
 

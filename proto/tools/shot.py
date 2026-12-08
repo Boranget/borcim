@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,13 +22,15 @@ from pathlib import Path
 
 from websockets.sync.client import connect
 
-CHROME = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
-TEMP = Path(r"C:\Users\luj\AppData\Local\Temp\opencode")
+CHROME = Path(
+    os.environ.get(
+        "BORCIM_CHROME", r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+    )
+)
 
 
 def capture(url: str, out: Path, wait: float = 6.0, width: int = 1600, height: int = 1000) -> None:
-    TEMP.mkdir(parents=True, exist_ok=True)
-    profile = Path(tempfile.mkdtemp(prefix="borcim-shot-", dir=TEMP))
+    profile = Path(tempfile.mkdtemp(prefix="borcim-shot-"))
     port = 9333
     proc = subprocess.Popen(
         [
@@ -82,6 +86,7 @@ def capture(url: str, out: Path, wait: float = 6.0, width: int = 1600, height: i
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+        shutil.rmtree(profile, ignore_errors=True)
 
 
 if __name__ == "__main__":
