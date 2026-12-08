@@ -14,14 +14,14 @@ interface Cell {
   id: string;
   kind: Kind;
   label: string;
-  p: number;
+  weight: number;
   hint: string;
-  index: number;
   inert: boolean;
   cell: number;
 }
 
 interface Snapshot {
+  type: "state";
   cells: Cell[];
   focus: number;
   committed: string;
@@ -32,10 +32,17 @@ interface Snapshot {
   shift: boolean;
   reveal: number;
   fullpage: boolean;
-  candidate_count: number;
-  prediction_count: number;
-  completion_count: number;
-  event: { kind: string; text: string; message: string } | null;
+  counts: {
+    candidates: number;
+    predictions: number;
+    completions: number;
+  };
+  event: { kind: string; text: string } | null;
+}
+
+interface WireError {
+  type: "error";
+  message: string;
 }
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
@@ -83,7 +90,12 @@ for (let i = 0; i < 40; i++) {
   b.dataset.cell = String(i);
   b.type = "button";
   b.innerHTML = `<span class="label"></span><span class="sub"></span><i class="prob"></i>`;
-  b.addEventListener("click", () => send({ type: "click", cell: i }));
+  b.addEventListener("click", () => {
+    // Click by action id: a re-layout between paint and click cannot make the
+    // click land on a different bubble.
+    const action = b.dataset.action;
+    if (action) send({ type: "click", action });
+  });
   grid.appendChild(b);
   buttons.push(b);
 }
@@ -218,11 +230,11 @@ function render(state: Snapshot) {
   const layerLabel = state.layer === "letters" ? "字母" : state.layer === "digits" ? "数字" : "符号";
   const counts =
     state.mode === "chinese" && state.preedit
-      ? `候选 ${state.candidate_count}`
-      : state.prediction_count
-        ? `联想 ${state.prediction_count}`
+      ? `候选 ${state.counts.candidates}`
+      : state.counts.predictions
+        ? `联想 ${state.counts.predictions}`
         : "";
-  const completions = state.completion_count ? `补全 ${state.completion_count}` : "";
+  const completions = state.counts.completions ? `补全 ${state.counts.completions}` : "";
   statusEl.innerHTML = `
     <span class="chip mode-${state.mode}">${modeLabel}</span>
     <span class="chip">${layerLabel}</span>
@@ -238,6 +250,7 @@ function render(state: Snapshot) {
     if (!cell || cell.inert) {
       el.className = "cell empty";
       el.disabled = true;
+      el.dataset.action = "";
       el.querySelector<HTMLElement>(".label")!.textContent = "";
       el.querySelector<HTMLElement>(".sub")!.textContent = "";
       el.querySelector<HTMLElement>(".prob")!.style.width = "0%";
@@ -246,9 +259,10 @@ function render(state: Snapshot) {
     }
 
     el.disabled = false;
+    el.dataset.action = cell.id;
     const focused = i === state.focus;
     el.className = `cell kind-${cell.kind}${focused ? " focus" : ""}`;
-    el.style.setProperty("--p", String(Math.max(0.02, Math.min(1, cell.p))));
+    el.style.setProperty("--p", String(Math.max(0.02, Math.min(1, cell.weight))));
     el.setAttribute("aria-label", `${cell.label} ${cell.hint}`);
 
     const labelEl = el.querySelector<HTMLElement>(".label")!;
@@ -258,7 +272,7 @@ function render(state: Snapshot) {
     labelEl.textContent = cell.label;
     subEl.textContent =
       cell.kind === "candidate" || cell.kind === "association" ? "" : cell.hint;
-    probEl.style.width = `${Math.min(100, Math.round(cell.p * 140))}%`;
+    probEl.style.width = `${Math.min(100, Math.round(cell.weight * 140))}%`;
 
     const signature = `${cell.id}|${cell.label}`;
     if (lastLabels[i] && lastLabels[i] !== signature) {
@@ -271,8 +285,8 @@ function render(state: Snapshot) {
 
   applyFonts();
 
-  if (state.event && state.event.kind === "commit" && state.event.text) {
-    toast(`上屏：${state.event.text}`);
+  if (state.event && (state.event.kind === "commit" || state.event.kind === "complete") && state.event.text) {
+    toast(`${state.event.kind === "commit" ? "上屏" : "补全"}：${state.event.text}`);
   }
 }
 
@@ -310,7 +324,7 @@ function pumpAuto(state: Snapshot) {
   if (!target) return;
   autoQueue.shift();
   autoBusy = true;
-  send({ type: "click", cell: target.cell });
+  send({ type: "click", action: target.id });
 }
 
 function connect() {
@@ -323,7 +337,11 @@ function connect() {
     setConnection("已连接", "ok");
   });
   socket.addEventListener("message", (event) => {
-    const data = JSON.parse(event.data) as Snapshot;
+    const data = JSON.parse(event.data) as Snapshot | WireError;
+    if (data.type === "error") {
+      toast(data.message);
+      return;
+    }
     autoBusy = false;
     render(data);
     pumpAuto(data);

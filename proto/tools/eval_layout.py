@@ -23,13 +23,12 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "proto" / "backend"))
+sys.path.insert(0, str(ROOT / "proto"))
 
-from engine import InputEngine  # noqa: E402
-from layout import CELLS, cell_xy  # noqa: E402
-from pinyin_model import PinyinLetterModel  # noqa: E402
-from rime_bridge import RimeBridge  # noqa: E402
-from setup_user_proto import setup_user_proto  # noqa: E402
+from app.bootstrap import Services  # noqa: E402
+from app.session import Session  # noqa: E402
+from core import Click, Key  # noqa: E402
+from core.grid import CELLS, cell_xy  # noqa: E402
 
 # Each step is an action id, or "enter"/an arrow key for the physical keys.
 SEQUENCES: dict[str, list[str]] = {
@@ -45,27 +44,18 @@ SEQUENCES: dict[str, list[str]] = {
     ],
     "digits 1-5-0": ["fn:digits", "dig:1", "dig:5", "dig:0", "fn:letters"],
     "symbols": ["fn:symbols", "sym:，", "sym:。", "fn:letters"],
+    # Pure navigation must never move a bubble; this row should stay at 0.
+    "walk the grid": ["left", "up", "right", "right", "down", "down", "left", "up"],
 }
 
 
-def find(engine: InputEngine, action_id: str) -> int | None:
-    for i, action in enumerate(engine.cells):
-        if action.id == action_id:
-            return i
-    return None
-
-
-def press(engine: InputEngine, step: str) -> bool:
-    if step in ("up", "down", "left", "right"):
-        engine.key(step)
+def press(session: Session, step: str) -> bool:
+    if step in ("up", "down", "left", "right", "enter"):
+        session.dispatch(Key(step))
         return True
-    if step == "enter":
-        engine.key("enter")
-        return True
-    cell = find(engine, step)
-    if cell is None:
+    if session.projection.find(step) is None:
         return False
-    engine.click(cell)
+    session.dispatch(Click(step))
     return True
 
 
@@ -81,36 +71,38 @@ def churn(before: list[str], after: list[str]) -> tuple[int, int]:
     return changed, moved
 
 
-def ids_of(engine: InputEngine) -> list[str]:
+def ids_of(session: Session) -> list[str]:
     # Every empty cell looks the same, so an inert action changing its slot is
     # not something the user can perceive.
-    return ["·" if a.inert else a.id for a in engine.cells]
+    return ["·" if a.inert else a.id for a in session.projection.cells]
 
 
-def run_sequence(engine: InputEngine, steps: list[str], verbose: bool) -> dict[str, float]:
-    ids = ids_of(engine)
-    focus = engine.focus
+def run_sequence(
+    session: Session, steps: list[str], verbose: bool
+) -> dict[str, float]:
+    ids = ids_of(session)
+    focus = session.state.focus
     changed_total = moved_total = travel_total = 0
     pressed = 0
     for step in steps:
-        if not press(engine, step):
+        if not press(session, step):
             if verbose:
                 print(f"    skipped {step} (not on grid)")
             continue
         pressed += 1
-        new_ids = ids_of(engine)
+        new_ids = ids_of(session)
         changed, moved = churn(ids, new_ids)
         if verbose:
             print(
                 f"    {step:18s} churn {changed:2d}/{CELLS}  moves {moved:2d}"
-                f"  focus {cell_xy(focus)}->{cell_xy(engine.focus)}"
+                f"  focus {cell_xy(focus)}->{cell_xy(session.state.focus)}"
             )
         changed_total += changed
         moved_total += moved
-        travel_total += abs(cell_xy(focus)[0] - cell_xy(engine.focus)[0]) + abs(
-            cell_xy(focus)[1] - cell_xy(engine.focus)[1]
+        travel_total += abs(cell_xy(focus)[0] - cell_xy(session.state.focus)[0]) + abs(
+            cell_xy(focus)[1] - cell_xy(session.state.focus)[1]
         )
-        ids, focus = new_ids, engine.focus
+        ids, focus = new_ids, session.state.focus
     return {
         "keys": pressed,
         "churn": changed_total / max(1, pressed),
@@ -124,30 +116,27 @@ def main() -> None:
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
 
-    setup_user_proto()
-    model = PinyinLetterModel.from_dict()
-    bridge = RimeBridge()
-    print(f"{'sequence':22s} {'keys':>4s} {'churn/key':>10s} {'moves/key':>10s} {'travel/key':>10s}")
+    services = Services()
+    print(
+        f"{'sequence':22s} {'keys':>4s} {'churn/key':>10s} "
+        f"{'moves/key':>10s} {'travel/key':>10s}"
+    )
     totals = {"keys": 0, "churn": 0.0, "moves": 0.0, "travel": 0.0}
-    try:
-        for name, steps in SEQUENCES.items():
-            sid = bridge.create_session()
-            try:
-                engine = InputEngine(bridge, sid, model)
-                if args.verbose:
-                    print(f"  {name}")
-                row = run_sequence(engine, steps, args.verbose)
-            finally:
-                bridge.destroy_session(sid)
-            print(
-                f"{name:22s} {row['keys']:4d} {row['churn']:10.1f} "
-                f"{row['moves']:10.1f} {row['travel']:10.1f}"
-            )
-            totals["keys"] += row["keys"]
-            for key in ("churn", "moves", "travel"):
-                totals[key] += row[key] * row["keys"]
-    finally:
-        bridge.finalize()
+    for name, steps in SEQUENCES.items():
+        session, sid = services.open_session()
+        try:
+            if args.verbose:
+                print(f"  {name}")
+            row = run_sequence(session, steps, args.verbose)
+        finally:
+            services.close_session(sid)
+        print(
+            f"{name:22s} {row['keys']:4d} {row['churn']:10.1f} "
+            f"{row['moves']:10.1f} {row['travel']:10.1f}"
+        )
+        totals["keys"] += row["keys"]
+        for key in ("churn", "moves", "travel"):
+            totals[key] += row[key] * row["keys"]
 
     keys = max(1, int(totals["keys"]))
     print(

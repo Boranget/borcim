@@ -20,10 +20,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "proto" / "backend"))
+sys.path.insert(0, str(ROOT / "proto"))
 
-from rime_bridge import RimeBridge  # noqa: E402
-from setup_user_proto import setup_user_proto  # noqa: E402
+from adapters.rime_bridge import RimeBridge  # noqa: E402
+from adapters.setup_user_proto import setup_user_proto  # noqa: E402
 
 DICT = ROOT / "rime" / "data" / "luna_pinyin.dict.yaml"
 

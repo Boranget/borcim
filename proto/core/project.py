@@ -71,7 +71,22 @@ def project(state: State, facts: Facts, config: Config) -> Projection:
             _focus_it(action) if action.id == repeat else action for action in actions
         ]
 
-    return layout(actions, state.focus, state.positions, config)
+    # The grid is anchored where the last real keypress left it.  Arrow moves
+    # only move the cursor, so the projection they trigger is identical and
+    # bubbles do not jump; the next content command clears the anchor and the
+    # cursor cell becomes the anchor again.
+    anchor = state.focus if state.anchor is None else state.anchor
+    # Stability is feedback: a layout computed from the old grid may itself
+    # suggest a slightly different grid.  Settle before showing it, otherwise
+    # the *next* keystroke would move bubbles even though nothing changed.
+    previous = state.positions
+    for _ in range(4):
+        projection = layout(actions, anchor, previous, config)
+        settled = dict(projection.placed)
+        if settled == previous:
+            break
+        previous = settled
+    return replace(projection, focus=state.focus)
 
 
 def _focus_it(action: Action) -> Action:
@@ -393,4 +408,4 @@ def _fullpage(state: State, facts: Facts, config: Config) -> Projection:
     placed = tuple(
         (action.id, cell) for cell, action in enumerate(final) if not action.inert
     )
-    return Projection(cells=final, focus=0, placed=placed)
+    return Projection(cells=final, focus=state.focus, placed=placed)

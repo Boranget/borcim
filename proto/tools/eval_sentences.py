@@ -20,15 +20,22 @@ import sys
 from collections import deque
 from pathlib import Path
 
-BACKEND = Path(__file__).resolve().parents[1] / "backend"
-sys.path.insert(0, str(BACKEND))
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "proto"))
 
-from engine import InputEngine  # noqa: E402
-from layout import neighbour  # noqa: E402
-from phrases import CompletionStore, Suggestion  # noqa: E402
-from pinyin_model import PinyinLetterModel  # noqa: E402
-from rime_bridge import RimeBridge  # noqa: E402
-from setup_user_proto import setup_user_proto  # noqa: E402
+from adapters.context_model import ContextModel  # noqa: E402
+from adapters.phrase_store import CompletionStore  # noqa: E402
+from adapters.pinyin_model import PinyinLetterModel  # noqa: E402
+from adapters.rime import RimeBackend  # noqa: E402
+from adapters.rime_bridge import RimeBridge  # noqa: E402
+from adapters.scoring import PinyinScoring  # noqa: E402
+from adapters.setup_user_proto import setup_user_proto  # noqa: E402
+from adapters.suggestions import PhraseSuggestions  # noqa: E402
+from app.session import Session  # noqa: E402
+from core import Click, Key, Suggestion, SuggestionSource  # noqa: E402
+from core.actions import ActionKind  # noqa: E402
+from core.grid import neighbour  # noqa: E402
+from core.state import FullPage  # noqa: E402
 
 DIRECTIONS = ("up", "down", "left", "right")
 
@@ -42,32 +49,46 @@ SENTENCES = [
 ]
 
 
-class CombinedStore:
-    """Phrase/history first, then one model guess for the uncovered contexts."""
+class NoSuggestions:
+    def suggest(self, before: str, after: str):
+        return ()
 
-    def __init__(self, phrases: CompletionStore, ai) -> None:
+    def record(self, sentence: str) -> None:
+        return
+
+
+class CombinedProvider:
+    """Phrase/history first, then one model guess for uncovered contexts."""
+
+    def __init__(self, phrases, ai) -> None:
         self.phrases = phrases
         self.ai = ai
 
-    def suggest(
-        self, before: str, after: str = "", limit: int = 3
-    ) -> list[Suggestion]:
-        base = self.phrases.suggest(before, after, limit)
+    def suggest(self, before: str, after: str):
+        base = list(self.phrases.suggest(before, after))
         seen = {s.text for s in base}
-        for suggestion in self.ai.suggest(before, after, limit):
-            if len(base) >= limit:
+        for item in self.ai.suggest(before, after, 3):
+            if len(base) >= 3:
                 break
-            if suggestion.text not in seen:
-                base.append(suggestion)
-                seen.add(suggestion.text)
-        return base
+            if item.text in seen:
+                continue
+            base.append(
+                Suggestion(
+                    text=item.text,
+                    label=item.label,
+                    weight=max(0.05, item.p),
+                    source=SuggestionSource.AI,
+                )
+            )
+            seen.add(item.text)
+        return tuple(base)
 
-    def record(self, text: str) -> None:
-        self.phrases.record(text)
+    def record(self, sentence: str) -> None:
+        self.phrases.record(sentence)
 
 
-def path_to(engine: InputEngine, target: int) -> list[str]:
-    start = engine.focus
+def path_to(session: Session, target: int) -> list[str]:
+    start = session.state.focus
     if start == target:
         return []
     seen: dict[int, tuple[int, str] | None] = {start: None}
@@ -90,16 +111,26 @@ def path_to(engine: InputEngine, target: int) -> list[str]:
     raise RuntimeError(f"no path {start} -> {target}")
 
 
-def find(engine: InputEngine, action_id: str) -> int | None:
-    for i, action in enumerate(engine.cells):
-        if action.id == action_id:
-            return i
-    return None
+def find(session: Session, action_id: str) -> int | None:
+    return session.projection.find(action_id)
+
+
+def value_of(session: Session, action) -> str:
+    kind = action.kind
+    if kind in (ActionKind.CANDIDATE, ActionKind.ASSOCIATION):
+        source = session.facts.composition.source
+        index = action.payload.index
+        return source[index].text if index < len(source) else ""
+    if kind is ActionKind.COMPLETION:
+        return action.payload.text
+    if kind in (ActionKind.LETTER, ActionKind.DIGIT, ActionKind.SYMBOL):
+        return action.payload.ch
+    return ""
 
 
 class Driver:
-    def __init__(self, engine: InputEngine) -> None:
-        self.engine = engine
+    def __init__(self, session: Session) -> None:
+        self.session = session
         self.arrows = 0
         self.keys = 0
         self.letter_arrows = 0
@@ -112,13 +143,13 @@ class Driver:
         self.keys += 1
         if key in DIRECTIONS:
             self.arrows += 1
-        self.engine.key(key)
+        self.session.dispatch(Key(key))
 
     def go(self, action_id: str) -> bool:
-        cell = find(self.engine, action_id)
+        cell = find(self.session, action_id)
         if cell is None:
             return False
-        for direction in path_to(self.engine, cell):
+        for direction in path_to(self.session, cell):
             self.press(direction)
         self.press("enter")
         return True
@@ -147,30 +178,34 @@ def pinyin_of(char: str) -> str:
     return lazy_pinyin(char, style=Style.NORMAL)[0]
 
 
+def source_of(session: Session):
+    return session.facts.composition.source
+
+
 def select_candidate(driver: Driver, text: str) -> str | None:
     """Choose the RIME candidate that is exactly ``text`` (or starts with it)."""
-    engine = driver.engine
-    source = engine.source
+    session = driver.session
+    source = source_of(session)
     index = next((i for i, c in enumerate(source) if c.text == text), None)
     if index is None:
         index = next((i for i, c in enumerate(source) if c.text.startswith(text)), None)
     if index is None:
         return None
 
-    while find(engine, f"cand:{index}") is None:
-        if engine.fullpage:
+    while find(session, f"cand:{index}") is None:
+        if isinstance(session.state.view, FullPage):
             if not driver.go_tracked("fn:page_next", "candidate"):
                 return None
-            if find(engine, f"cand:{index}") is None:
+            if find(session, f"cand:{index}") is None:
                 return None
             break
-        if engine.reveal >= 22 and len(source) > 22:
+        if session.state.reveal >= 22 and len(source) > 22:
             if not driver.go_tracked("fn:fullpage", "candidate"):
                 return None
         else:
             if not driver.go_tracked("fn:expand", "candidate"):
                 return None
-        source = engine.source
+        source = source_of(session)
 
     if not driver.go_tracked(f"cand:{index}", "candidate"):
         return None
@@ -179,38 +214,46 @@ def select_candidate(driver: Driver, text: str) -> str | None:
 
 def accept_suggestion(driver: Driver, target: str) -> tuple[str, str, str] | None:
     """Accept a completion or RIME association that continues the target."""
-    engine = driver.engine
-    remaining = target[len(engine.committed) :] if target.startswith(engine.committed) else ""
+    session = driver.session
+    remaining = target[len(session.text):] if target.startswith(session.text) else ""
     if not remaining:
         return None
     options = [
-        a
-        for a in engine.cells
-        if a.kind in ("completion", "association") and remaining.startswith(a.value)
+        action
+        for action in session.projection.cells
+        if action.kind in (ActionKind.COMPLETION, ActionKind.ASSOCIATION)
+        and remaining.startswith(value_of(session, action))
     ]
     if not options:
         return None
-    best = max(options, key=lambda a: (len(a.value), a.kind == "completion"))
-    source = best.hint if best.kind == "completion" else "联想"
+    best = max(
+        options,
+        key=lambda a: (
+            len(value_of(session, a)),
+            a.kind is ActionKind.COMPLETION,
+        ),
+    )
+    value = value_of(session, best)
+    source = best.hint if best.kind is ActionKind.COMPLETION else "联想"
     arrows_before = driver.arrows
     if not driver.go_tracked(best.id, "completion"):
         return None
     if source == "AI":
         driver.ai_arrows += driver.arrows - arrows_before
-        driver.ai_chars += len(best.value)
-    return best.kind, best.value, source
+        driver.ai_chars += len(value)
+    return best.kind.value, value, source
 
 
 def type_sentence(
-    engine: InputEngine, target: str, verbose: bool = False
+    session: Session, target: str, verbose: bool = False
 ) -> tuple[bool, Driver, list[str]]:
-    driver = Driver(engine)
+    driver = Driver(session)
     notes: list[str] = []
     for char in target:
-        if not target.startswith(engine.committed):
-            notes.append(f"diverged at {engine.committed!r}")
+        if not target.startswith(session.text):
+            notes.append(f"diverged at {session.text!r}")
             break
-        remaining = target[len(engine.committed) :]
+        remaining = target[len(session.text):]
         if not remaining:
             break
 
@@ -218,7 +261,7 @@ def type_sentence(
             kind, text, source = progress
             notes.append(f"{source} +{text}")
             if verbose:
-                print(f"    {kind} +{text!r} ({source}) -> {engine.committed!r}")
+                print(f"    {kind} +{text!r} ({source}) -> {session.text!r}")
             continue
 
         if not chinese_char(char):
@@ -232,25 +275,30 @@ def type_sentence(
                 return False, driver, notes
         if verbose:
             print(
-                f"    {char} <- {syllable}; preedit={engine.preedit!r} "
-                f"cands={[c.text for c in engine.source[:5]]}"
+                f"    {char} <- {syllable}; "
+                f"preedit={session.facts.composition.preedit!r} "
+                f"cands={[c.text for c in source_of(session)[:5]]}"
             )
         chosen = select_candidate(driver, char)
         if chosen is None:
             notes.append(f"no candidate for {char} ({syllable})")
             return False, driver, notes
-        if not engine.committed.endswith(char):
-            notes.append(f"committed {engine.committed[-3:]!r} not {char!r}")
+        if not session.text.endswith(char):
+            notes.append(f"committed {session.text[-3:]!r} not {char!r}")
             return False, driver, notes
 
-    return engine.committed == target, driver, notes
+    return session.text == target, driver, notes
 
 
-def run(store, sentences: list[str], verbose: bool) -> None:
+def run(provider, sentences: list[str], verbose: bool) -> None:
     setup_user_proto()
     model = PinyinLetterModel.from_dict()
+    context = ContextModel.load()
     bridge = RimeBridge()
-    header = f"{'target':24s} {'ok':2s} {'keys':>4s} {'arrows':>6s} {'letters':>7s} {'cands':>5s} {'sugg':>5s} {'ai':>4s}  text"
+    header = (
+        f"{'target':24s} {'ok':2s} {'keys':>4s} {'arrows':>6s} "
+        f"{'letters':>7s} {'cands':>5s} {'sugg':>5s} {'ai':>4s}  text"
+    )
     print(header)
     print("-" * len(header))
     totals = {"keys": 0, "arrows": 0, "letters": 0, "cands": 0, "sugg": 0, "ai": 0}
@@ -259,13 +307,17 @@ def run(store, sentences: list[str], verbose: bool) -> None:
         for sentence in sentences:
             sid = bridge.create_session()
             try:
-                engine = InputEngine(bridge, sid, model, store=store)
-                ok, driver, notes = type_sentence(engine, sentence, verbose=verbose)
+                session = Session(
+                    backend=RimeBackend(bridge, sid),
+                    scoring=PinyinScoring(model, context),
+                    provider=provider,
+                )
+                ok, driver, notes = type_sentence(session, sentence, verbose=verbose)
                 print(
                     f"{sentence:24s} {'Y' if ok else 'N':2s} {driver.keys:4d} "
                     f"{driver.arrows:6d} {driver.letter_arrows:7d} "
                     f"{driver.candidate_arrows:5d} {driver.completion_arrows:5d} "
-                    f"{driver.ai_chars:4d}  {engine.committed!r}"
+                    f"{driver.ai_chars:4d}  {session.text!r}"
                 )
                 if notes:
                     print(f"    notes: {'; '.join(notes)}")
@@ -295,17 +347,22 @@ def main() -> None:
     parser.add_argument("--llm", action="store_true", help="add the local Qwen model")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
-    store = None if args.baseline else CompletionStore(
-        history_path=None, load_history=False
-    )
-    mode = "baseline (RIME only)" if args.baseline else "phrase completion"
-    if args.llm and store is not None:
-        from llm import QwenCompleter
+    provider = NoSuggestions()
+    mode = "baseline (RIME only)"
+    if not args.baseline:
+        provider = PhraseSuggestions(
+            CompletionStore(history_path=None, load_history=False)
+        )
+        mode = "phrase completion"
+        if args.llm:
+            from adapters.qwen import QwenCompleter
 
-        store = CombinedStore(store, QwenCompleter(samples=2, max_new=8))
-        mode += " + Qwen2.5-0.5B (2 samples)"
+            provider = CombinedProvider(
+                provider, QwenCompleter(samples=2, max_new=8)
+            )
+            mode += " + Qwen2.5-0.5B (2 samples)"
     print("mode:", mode)
-    run(store, args.sentences or SENTENCES, args.verbose)
+    run(provider, args.sentences or SENTENCES, args.verbose)
 
 
 if __name__ == "__main__":

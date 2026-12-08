@@ -61,6 +61,11 @@ class State:
     layer: Layer = Layer.LETTERS
     shift: bool = False
     view: View = field(default_factory=lambda: Ring(RING_K, HOME))
+    # The cell the layout is centred on.  While the user walks the grid with
+    # arrows the anchor stays put, so bubbles never move under the cursor; the
+    # next content command re-anchors on the focus.  ``None`` means "same as
+    # the focus", which is the normal state right after any real keypress.
+    anchor: int | None = None
     # Bumped on every command; async results carry the token they were made for.
     token: int = 0
     # Where the previous projection put each action.  This is the only

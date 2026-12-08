@@ -8,11 +8,11 @@ import time
 import unittest
 from pathlib import Path
 
-BACKEND = Path(__file__).resolve().parents[1] / "backend"
-sys.path.insert(0, str(BACKEND))
+PROTO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROTO))
 
-from llm import AsyncCompleter, _clean  # noqa: E402
-from phrases import Suggestion  # noqa: E402
+from adapters.qwen import AsyncCompleter, _clean  # noqa: E402
+from adapters.phrase_store import Suggestion  # noqa: E402
 
 
 class TestClean(unittest.TestCase):

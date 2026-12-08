@@ -10,12 +10,14 @@ import sys
 import unittest
 from pathlib import Path
 
-BACKEND = Path(__file__).resolve().parents[1] / "backend"
-sys.path.insert(0, str(BACKEND))
+PROTO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROTO))
 
-from rime_bridge import RimeBridge  # noqa: E402
-from setup_user_proto import setup_user_proto  # noqa: E402
-from engine import FULLPAGE_CANDIDATES  # noqa: E402
+from adapters.rime_bridge import RimeBridge  # noqa: E402
+from adapters.setup_user_proto import setup_user_proto  # noqa: E402
+from core import default_config  # noqa: E402
+
+FULLPAGE_CANDIDATES = default_config().fullpage_candidates
 
 
 class TestRimeBridge(unittest.TestCase):

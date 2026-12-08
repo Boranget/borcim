@@ -4,7 +4,7 @@ The letter and candidate bubbles come from RIME and never wait for a model.
 This module is the optional second completion source: after the user pauses,
 a Qwen2.5-0.5B ONNX model continues the text before the cursor with a few
 short phrases.  Results are merged into the same ``completion`` bubble kind,
-so the five-key flow and the layout engine do not change.
+so the five-key flow and the projection rules do not change.
 
 The model is deliberately used as a *continuation*, not as a chat assistant:
 a few-shot ``prefix→suffix`` prompt is much more reliable for a 0.5B model
@@ -24,8 +24,6 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import numpy as np
-
-from phrases import Suggestion
 
 ROOT = Path(__file__).resolve().parents[2]
 MODEL_DIR = ROOT / "models" / "qwen2.5-0.5b"
@@ -70,6 +68,17 @@ def _clean(text: str, before: str) -> str:
 class Completion:
     text: str
     p: float
+
+
+@dataclass(frozen=True)
+class Suggestion:
+    """A scored continuation, shaped like a phrase-store suggestion."""
+
+    text: str
+    label: str
+    p: float
+    source: str = "AI"
+    full: str = ""
 
 
 class QwenCompleter:

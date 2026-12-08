@@ -15,11 +15,11 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "proto" / "tools"))
-sys.path.insert(0, str(ROOT / "proto" / "backend"))
+sys.path.insert(0, str(ROOT / "proto"))
 
 import build_vocab as bv  # noqa: E402
 import fetch_vocab as fv  # noqa: E402
-import setup_user_proto as sup  # noqa: E402
+from adapters import setup_user_proto as sup  # noqa: E402
 
 VALID = {"ni", "hao", "dian", "ying", "bi", "li", "yuan", "shen", "wo", "men", "mai", "cai"}
 

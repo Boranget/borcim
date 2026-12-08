@@ -12,7 +12,7 @@ COLS = 8
 CELLS = ROWS * COLS
 
 DIRECTIONS = ("up", "down", "left", "right")
-DELTA = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
+DELTA = {"up": (-1, 0), "down": (1, 0), "left": (0, -1), "right": (0, 1)}
 
 
 def cell_xy(index: int) -> tuple[int, int]:

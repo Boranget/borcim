@@ -17,11 +17,11 @@ import sys
 import time
 from pathlib import Path
 
-BACKEND = Path(__file__).resolve().parents[1] / "backend"
-sys.path.insert(0, str(BACKEND))
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "proto"))
 
-from llm import QwenCompleter  # noqa: E402
-from phrases import CompletionStore  # noqa: E402
+from adapters.phrase_store import CompletionStore  # noqa: E402
+from adapters.qwen import QwenCompleter  # noqa: E402
 
 SENTENCES = [
     "我明天下午去公园散步",

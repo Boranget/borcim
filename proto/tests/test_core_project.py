@@ -183,6 +183,19 @@ class PurityTest(unittest.TestCase):
         self.assertEqual([a.id for a in first.cells], [a.id for a in second.cells])
         self.assertEqual(first, second)
 
+    def test_a_projected_grid_is_its_own_stability_reference(self) -> None:
+        # Stability is feedback; the grid that is shown must already be the
+        # fixed point, or the next keystroke would move bubbles for no reason.
+        facts = Facts(
+            composition=Composition(preedit="ni", candidates=predictions(6)),
+            letters={ch: (1.0 if ch in "zhangs" else 0.01) for ch in LETTERS},
+        )
+        cold = project(make_state(), facts, CONFIG).placed
+        scrambled = tuple((action, CELLS - 1 - cell) for action, cell in cold)
+        once = project(make_state(placed=scrambled), facts, CONFIG)
+        twice = project(make_state(placed=once.placed), facts, CONFIG)
+        self.assertEqual([a.id for a in once.cells], [a.id for a in twice.cells])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

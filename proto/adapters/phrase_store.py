@@ -6,7 +6,7 @@ the text before the cursor it returns the *remainder* of phrases that continue
 it, e.g. ``before="我想看"`` -> ``"电影"``.
 
 Later a small language model can implement the same ``suggest`` interface and
-be merged with these results; the engine only needs a list of ``Suggestion``.
+be merged with these results; the input path only needs a list of ``Suggestion``.
 """
 
 from __future__ import annotations
@@ -35,6 +35,9 @@ class Suggestion:
     p: float
     source: str  # 短语 | 历史
     full: str = ""
+    # True when the phrase does not continue anything the user typed, i.e. the
+    # store is guessing a sentence opener.  Such a bubble must not take Enter.
+    starter: bool = False
 
 
 def _label(text: str) -> str:
@@ -132,7 +135,7 @@ class CompletionStore:
             return []
         boundary = before[-1] in SENTENCE_END
         # Only complete at the end of a sentence for now.  Mid-sentence
-        # insertion is supported by the engine but phrase matching there is
+        # insertion is supported by the session but phrase matching there is
         # usually wrong, and the after-cursor text would have to be reflowed.
         if after.strip():
             return []
@@ -171,6 +174,7 @@ class CompletionStore:
                     p=p,
                     source=source,
                     full=full,
+                    starter=k == 0,
                 )
 
         for phrase in self.phrases:

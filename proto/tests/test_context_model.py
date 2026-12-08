@@ -6,10 +6,10 @@ import sys
 import unittest
 from pathlib import Path
 
-BACKEND = Path(__file__).resolve().parents[1] / "backend"
-sys.path.insert(0, str(BACKEND))
+PROTO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROTO))
 
-from context_model import ContextModel, is_cjk  # noqa: E402
+from adapters.context_model import ContextModel, is_cjk  # noqa: E402
 
 BASE = {ch: 1.0 / 26 for ch in "abcdefghijklmnopqrstuvwxyz"}
 

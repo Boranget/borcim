@@ -130,13 +130,36 @@ def reduce(
     command: Command,
     config: Config,
 ) -> Plan:
+    plan = _reduce(state, facts, projection, command, config)
+    if isinstance(command, Key) and command.name in DIRECTIONS:
+        # Walking the grid must not reflow it.  The anchor introduced by the
+        # move survives until the user actually does something (Enter, a click,
+        # a layer switch ...), which then re-centres the layout on the cursor.
+        return plan
+    return Plan(
+        replace(plan.state, anchor=None),
+        plan.effects,
+        plan.event,
+    )
+
+
+def _reduce(
+    state: State,
+    facts: Facts,
+    projection: Projection,
+    command: Command,
+    config: Config,
+) -> Plan:
     if isinstance(command, SetContext):
         freshest = replace(
             state,
             buffer=TextBuffer.at(command.text, command.cursor),
             view=Ring(config.ring_k, state.focus),
         )
-        return Plan(freshest)
+        # The external text is the truth now; a live pre-edit belongs to the
+        # old context and must not leak into the next projection.
+        effects = (Cancel(),) if facts.composition.preedit else ()
+        return Plan(freshest, effects)
 
     if isinstance(command, Click):
         cell = projection.find(command.action)
@@ -153,8 +176,9 @@ def reduce(
     if isinstance(command, Key):
         name = command.name
         if name in DIRECTIONS:
+            anchor = state.focus if state.anchor is None else state.anchor
             view = _with_focus(state.view, neighbour(state.focus, name))
-            return Plan(replace(state, view=view))
+            return Plan(replace(state, view=view, anchor=anchor))
         if name == "enter":
             return activate(state, facts, projection.focused(), config)
         if name == "escape":
@@ -214,7 +238,7 @@ def _function(state: State, facts: Facts, name: str, config: Config) -> Plan:
         return Plan(replace(state, mode=mode, view=ring), effects)
 
     if name == "shift":
-        return Plan(replace(state, shift=not state.shift))
+        return Plan(replace(state, shift=not state.shift, view=_collapse(state, config)))
 
     if name == "backspace":
         current = _current(state)
@@ -271,13 +295,21 @@ def _function(state: State, facts: Facts, name: str, config: Config) -> Plan:
             return Plan(replace(state, view=state.view.previous))
         return Plan(replace(state, view=Ring(config.ring_k, state.focus)))
 
-    if name in ("page_next", "page_prev"):
+    if name == "page_next":
         view = state.view
         if not isinstance(view, FullPage):
             return Plan(state)
         return Plan(
-            replace(state, view=FullPage(view.page, 0, view.previous)),
-            (Page(1 if name == "page_next" else -1),),
+            replace(state, view=FullPage(view.page + 1, 0, view.previous)),
+            (Page(1),),
+        )
+    if name == "page_prev":
+        view = state.view
+        if not isinstance(view, FullPage):
+            return Plan(state)
+        return Plan(
+            replace(state, view=FullPage(max(0, view.page - 1), 0, view.previous)),
+            (Page(-1),),
         )
 
     raise ValueError(f"unknown function: {name}")
@@ -303,5 +335,6 @@ def _collapse(state: State, config: Config) -> Ring:
 def _with_focus(view: View, cell: int) -> View:
     if isinstance(view, FullPage):
         return FullPage(view.page, cell, view.previous)
-    # Moving away is an explicit choice to leave a repeatable key.
-    return Ring(view.reveal, cell, None)
+    # The repeat key keeps its bubble while the cursor walks away: a move is an
+    # explicit choice to Enter something else, not a reason to reflow the grid.
+    return Ring(view.reveal, cell, view.repeat)

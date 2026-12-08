@@ -17,11 +17,12 @@ from core import (  # noqa: E402
     AiResult,
     Click,
     Key,
+    SetContext,
     Suggestion,
     SuggestionSource,
 )
 from core.actions import ActionKind  # noqa: E402
-from core.grid import CELLS  # noqa: E402
+from core.grid import CELLS, neighbour  # noqa: E402
 from fakes import FakeBackend, FakeProvider, FakeScoring  # noqa: E402
 
 WORDS = {
@@ -50,6 +51,31 @@ def type_letters(session: Session, text: str) -> None:
 
 def labels(session: Session, kind: ActionKind) -> set[str]:
     return {a.label for a in session.projection.cells if a.kind is kind}
+
+
+def route(start: int, target: int) -> list[str]:
+    """Shortest sequence of arrow keys from ``start`` to ``target``."""
+    from collections import deque
+
+    seen: dict[int, tuple[int, str] | None] = {start: None}
+    queue = deque([start])
+    while queue:
+        cell = queue.popleft()
+        if cell == target:
+            break
+        for direction in ("up", "down", "left", "right"):
+            nxt = neighbour(cell, direction)
+            if nxt not in seen:
+                seen[nxt] = (cell, direction)
+                queue.append(nxt)
+    if target not in seen:
+        raise AssertionError(f"no route {start} -> {target}")
+    steps: list[str] = []
+    node = target
+    while seen[node] is not None:
+        node, direction = seen[node]  # type: ignore[misc]
+        steps.append(direction)
+    return list(reversed(steps))
 
 
 class FlowTest(unittest.TestCase):
@@ -141,6 +167,48 @@ class FlowTest(unittest.TestCase):
         self.assertTrue(session.text.endswith("\n"))
 
 
+class NavigationTest(unittest.TestCase):
+    """Arrows move the cursor; the bubbles stay where they are."""
+
+    def test_arrow_does_not_reflow_the_grid(self) -> None:
+        session = build(after={"你": ("我们", "你们")})
+        type_letters(session, "ni")
+        tap(session, "cand:0")
+        before = [(action.id, action.label) for action in session.projection.cells]
+        focus = session.state.focus
+        session.dispatch(Key("down"))
+        after = [(action.id, action.label) for action in session.projection.cells]
+        self.assertEqual(before, after)
+        moved = neighbour(focus, "down")
+        self.assertEqual(session.state.focus, moved)
+        self.assertEqual(session.projection.focused().id, before[moved][0])
+
+    def test_arrows_reach_a_low_weight_letter(self) -> None:
+        session = build()
+        target = session.projection.find("letter:q")
+        self.assertIsNotNone(target)
+        for direction in route(session.state.focus, target):
+            session.dispatch(Key(direction))
+        self.assertEqual(session.state.focus, target)
+        self.assertEqual(session.projection.focused().id, "letter:q")
+        session.dispatch(Key("enter"))
+        self.assertEqual(session.facts.composition.preedit, "q")
+
+    def test_full_page_cursor_survives_arrows(self) -> None:
+        session = build(after={"你": tuple(f"联想{i}" for i in range(30))})
+        type_letters(session, "ni")
+        tap(session, "cand:0")
+        for _ in range(3):
+            tap(session, "fn:expand")
+        tap(session, "fn:fullpage")
+        self.assertEqual(session.state.focus, 0)
+        self.assertEqual(session.projection.focused().id, "fn:collapse")
+        second = session.projection.cells[1].id
+        session.dispatch(Key("right"))
+        self.assertEqual(session.state.focus, 1)
+        self.assertEqual(session.projection.focused().id, second)
+
+
 class ViewTest(unittest.TestCase):
     def test_expand_then_fullpage_then_collapse(self) -> None:
         after = {"你": tuple(f"联想{i}" for i in range(30))}
@@ -227,6 +295,19 @@ class InvariantTest(unittest.TestCase):
         before = session.text
         tap(session, "cand:9")
         self.assertEqual(session.text, before)
+
+    def test_set_context_replaces_text_and_cancels_the_preedit(self) -> None:
+        session = build()
+        type_letters(session, "ni")
+        self.assertEqual(session.facts.composition.preedit, "ni")
+        session.dispatch(SetContext("你好世界", 2))
+        self.assertEqual(session.text, "你好世界")
+        self.assertEqual(session.cursor, 2)
+        self.assertEqual(session.facts.composition.preedit, "")
+        self.assertEqual(session.backend.cancels, 1)
+        tap(session, "fn:mode")
+        type_letters(session, "a")
+        self.assertEqual(session.text, "你好a世界")
 
 
 if __name__ == "__main__":

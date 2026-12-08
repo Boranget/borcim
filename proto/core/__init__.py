@@ -22,13 +22,12 @@ from .reduce import (
     reduce,
 )
 from .state import FullPage, Layer, Mode, Ring, State
-from .text import TextBuffer, TextBuffer as Buffer, at_sentence_start, recordable
+from .text import TextBuffer, at_sentence_start, recordable
 
 __all__ = [
     "Action",
     "ActionKind",
     "AiResult",
-    "Buffer",
     "CELLS",
     "Candidate",
     "Click",

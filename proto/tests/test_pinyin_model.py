@@ -6,10 +6,10 @@ import sys
 import unittest
 from pathlib import Path
 
-BACKEND = Path(__file__).resolve().parents[1] / "backend"
-sys.path.insert(0, str(BACKEND))
+PROTO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROTO))
 
-from pinyin_model import PinyinLetterModel  # noqa: E402
+from adapters.pinyin_model import PinyinLetterModel  # noqa: E402
 
 
 class TestPinyinModel(unittest.TestCase):

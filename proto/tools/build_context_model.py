@@ -29,11 +29,16 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-BACKEND = Path(__file__).resolve().parents[1] / "backend"
-sys.path.insert(0, str(BACKEND))
+PROTO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROTO))
 
-from context_model import DEFAULT_PATH, MIN_CONTEXT_COUNT, SENTENCE_END, is_cjk  # noqa: E402
-from pinyin_model import PinyinLetterModel  # noqa: E402
+from adapters.context_model import (  # noqa: E402
+    DEFAULT_PATH,
+    MIN_CONTEXT_COUNT,
+    SENTENCE_END,
+    is_cjk,
+)
+from adapters.pinyin_model import PinyinLetterModel  # noqa: E402
 
 # How many followers to keep per preceding character.  The tail is almost
 # always noise, and the file stays small enough to commit.
