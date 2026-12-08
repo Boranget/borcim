@@ -143,7 +143,10 @@ async def websocket(ws: WebSocket) -> None:
 
         ai = AiSuggestions(qwen.shared_completer(), on_result)
 
+    asked: tuple[int, str] | None = None
+
     def maybe_request() -> None:
+        nonlocal asked
         if ai is None:
             return
         buffer = session.state.buffer
@@ -157,6 +160,13 @@ async def websocket(ws: WebSocket) -> None:
             or len(before.strip()) < 2
         ):
             return
+        # View-only commands (arrows, expand, full page) keep both the token and
+        # the text, so asking again would only re-run the model and push a
+        # second, possibly different, answer over an unchanged grid.
+        key = (session.ai_token, before)
+        if key == asked:
+            return
+        asked = key
         ai.request(session.ai_token, before)
 
     started = time.perf_counter()

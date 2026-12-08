@@ -2,9 +2,11 @@
 
 ``Session.dispatch`` is the only entry point that changes state.  A dispatch
 
-1. bumps the context token (so async results made for the old context expire),
-2. asks the pure reducer what the command means,
-3. executes the ordered effects against the composition backend,
+1. captures the text the command started from, then asks the pure reducer what
+   the command means,
+2. executes the ordered effects against the composition backend,
+3. bumps the context token only if the committed text actually changed (so
+   async results for the old text expire, while cursor moves keep them),
 4. rebuilds the facts from the backend and the suggestion pipeline,
 5. projects the 40 cells once, and stores their placement for stability.
 
@@ -86,7 +88,7 @@ class Session:
                 self._rebuild()
             return self.projection
 
-        self.state = self.state.next_token()
+        buffer = self.state.buffer
         plan = reduce(self.state, self.facts, self.projection, command, self.config)
         self.state = plan.state
 
@@ -99,6 +101,14 @@ class Session:
         self.last_event = plan.event
         if plan.event is not None and not plan.event.text and produced:
             self.last_event = Event(plan.event.kind, produced[-1])
+
+        if self.state.buffer != buffer:
+            # The token names the text an async answer was made for.  A pure
+            # view command (an arrow, expand, full page ...) leaves the text
+            # alone, so it must not throw away suggestions and request the
+            # same context again - that made one arrow key reflow the grid
+            # twice: once when the answer was dropped, once when it came back.
+            self.state = self.state.next_token()
 
         self._rebuild()
         return self.projection

@@ -69,7 +69,10 @@ class State:
     # next content command re-anchors on the focus.  ``None`` means "same as
     # the focus", which is the normal state right after any real keypress.
     anchor: int | None = None
-    # Bumped on every command; async results carry the token they were made for.
+    # Bumped when the committed text changes; async results carry the token
+    # they were made for.  Walking the grid or expanding the ring leaves the
+    # text alone, so those commands keep the token and the suggestions it
+    # already paid for.
     token: int = 0
     # Where the previous projection put each action.  This is the only
     # projection-derived field: layout stability needs the last placement, and

@@ -257,9 +257,47 @@ class AsyncTest(unittest.TestCase):
             "看电影", "看电影", 1.0, source=SuggestionSource.AI
         )
         token = session.ai_token
-        session.dispatch(Key("down"))
+        # Replacing the text is a new context; an answer for the old one must
+        # never land over it.
+        session.dispatch(SetContext("今天天气"))
         session.dispatch(AiResult(token, (item,)))
         self.assertIsNone(session.projection.find("comp:0"))
+
+    def test_walking_the_grid_keeps_ai_suggestions(self) -> None:
+        session = build()
+        item = Suggestion(
+            "看电影", "看电影", 1.0, source=SuggestionSource.AI
+        )
+        session.dispatch(SetContext("我想"))
+        token = session.ai_token
+        session.dispatch(AiResult(token, (item,)))
+        self.assertIsNotNone(session.projection.find("comp:0"))
+
+        session.dispatch(Key("right"))
+        self.assertEqual(session.ai_token, token)
+        self.assertIsNotNone(session.projection.find("comp:0"))
+
+        session.dispatch(Key("down"))
+        self.assertEqual(session.ai_token, token)
+        self.assertIsNotNone(session.projection.find("comp:0"))
+
+    def test_expanding_the_ring_keeps_ai_suggestions(self) -> None:
+        session = build(
+            words={"nihao": ("我想",)},
+            after={"我想": tuple(f"联想{i}" for i in range(12))},
+        )
+        type_letters(session, "nihao")
+        session.dispatch(Key("enter"))
+        token = session.ai_token
+        item = Suggestion(
+            "看电影", "看电影", 1.0, source=SuggestionSource.AI
+        )
+        session.dispatch(AiResult(token, (item,)))
+        self.assertIsNotNone(session.projection.find("comp:0"))
+
+        tap(session, "fn:expand")
+        self.assertEqual(session.ai_token, token)
+        self.assertIsNotNone(session.projection.find("comp:0"))
 
 
 class InvariantTest(unittest.TestCase):
