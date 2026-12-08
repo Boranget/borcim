@@ -1,0 +1,141 @@
+"""Deterministic stand-ins for the composition backend and scoring model.
+
+They implement the domain ports with in-memory tables, so the whole input path
+can be driven without RIME, ONNX or any file access.
+"""
+
+from __future__ import annotations
+
+from typing import Mapping, Sequence
+
+from core import Candidate, Composition, Suggestion
+from core.layers import ENGLISH_FREQ
+
+
+class FakeBackend:
+    def __init__(
+        self,
+        words: Mapping[str, Sequence[str]] | None = None,
+        after: Mapping[str, Sequence[str]] | None = None,
+        page_size: int = 10,
+    ) -> None:
+        self.words = {key: tuple(value) for key, value in (words or {}).items()}
+        self.after = {key: tuple(value) for key, value in (after or {}).items()}
+        self.page_size = page_size
+        self.preedit = ""
+        self.candidates: tuple[Candidate, ...] = ()
+        self.predictions: tuple[Candidate, ...] = ()
+        self.page_no = 0
+        self.last_page = True
+        self.cancels = 0
+
+    # -- helpers ------------------------------------------------------
+    def _current(self) -> tuple[str, ...]:
+        if not self.preedit:
+            return ()
+        return self.words.get(self.preedit, (f"{self.preedit}?",))
+
+    def _sync(self) -> None:
+        if self.preedit:
+            self.candidates = tuple(Candidate(text) for text in self._current())
+        else:
+            self.candidates = ()
+        self.page_no = 0
+        self.last_page = True
+
+    # -- port ---------------------------------------------------------
+    def press(self, key: str, ch: str = "") -> str | None:
+        if key == "letter":
+            self.preedit += ch
+            self._sync()
+            return None
+        if key == "backspace":
+            self.preedit = self.preedit[:-1]
+            self._sync()
+            return None
+        if key == "space":
+            return self.commit()
+        raise ValueError(f"unknown press: {key}")
+
+    def commit(self) -> str | None:
+        if not self.preedit:
+            return None
+        text = self._current()[0]
+        self.preedit = ""
+        self.candidates = ()
+        self.predictions = tuple(Candidate(word) for word in self.after.get(text, ()))
+        return text
+
+    def select(self, index: int) -> str | None:
+        words = self._current()
+        if not 0 <= index < len(words):
+            return None
+        text = words[index]
+        self.preedit = ""
+        self.candidates = ()
+        self.predictions = tuple(Candidate(word) for word in self.after.get(text, ()))
+        return text
+
+    def cancel(self) -> None:
+        self.cancels += 1
+        self.preedit = ""
+        self._sync()
+
+    def page(self, direction: int) -> None:
+        self.page_no = max(0, self.page_no + direction)
+        self.last_page = self.page_no * self.page_size + self.page_size >= len(
+            self.predictions
+        )
+
+    def composition(self) -> Composition:
+        return Composition(
+            preedit=self.preedit,
+            candidates=self.candidates,
+            predictions=self.predictions,
+            page_no=self.page_no,
+            last_page=self.last_page,
+        )
+
+
+class FakeScoring:
+    def __init__(
+        self,
+        weights: Mapping[str, float] | None = None,
+        boosts: Sequence[float] | None = None,
+    ) -> None:
+        self.weights = dict(
+            weights or {ch: 0.92 / len(ENGLISH_FREQ) for ch in ENGLISH_FREQ}
+        )
+        self.boosts = tuple(boosts) if boosts is not None else None
+        self.calls = 0
+
+    def letter_weights(
+        self,
+        *,
+        preedit: str,
+        before: str,
+        predictions: Sequence[Candidate],
+    ) -> Mapping[str, float]:
+        self.calls += 1
+        if preedit:
+            return {ch: 0.01 for ch in self.weights}
+        return dict(self.weights)
+
+    def source_boosts(self, before: str, texts: Sequence[str]) -> Sequence[float]:
+        if self.boosts is None:
+            return (1.0,) * len(texts)
+        return self.boosts
+
+
+class FakeProvider:
+    def __init__(self, suggestions: Sequence[Suggestion] = ()) -> None:
+        self.items = tuple(suggestions)
+        self.recorded: list[str] = []
+
+    def suggest(self, before: str, after: str) -> Sequence[Suggestion]:
+        if after:
+            return ()
+        return self.items
+
+    def record(self, sentence: str) -> None:
+        self.recorded.append(sentence)

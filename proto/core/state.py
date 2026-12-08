@@ -1,0 +1,91 @@
+"""User input state.
+
+``State`` holds exactly what the user has chosen: the text, the mode and layer,
+the shift flag, and the view (ring or full page).  The 40 cells are *not* state
+- they are a projection, rebuilt from ``State + Facts + Config`` every time.
+
+Two view shapes make illegal combinations unrepresentable.  A ring has a reveal
+step and a focus.  A full page remembers the ring it came from, so collapsing
+restores that ring - reveal, focus, and repeat key - instead of guessing.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+from enum import Enum
+
+from .grid import HOME
+from .text import TextBuffer
+
+# The ring reveals four cells; the other steps are used by 展开.
+RING_K = 4
+REVEAL_STEPS = (4, 10, 16, 22)
+
+
+class Mode(str, Enum):
+    CHINESE = "chinese"
+    ENGLISH = "english"
+
+
+class Layer(str, Enum):
+    LETTERS = "letters"
+    DIGITS = "digits"
+    SYMBOLS = "symbols"
+
+
+@dataclass(frozen=True)
+class Ring:
+    reveal: int
+    focus: int
+    # The action whose next press is "the same action again" (backspace,
+    # expand).  Projection rules it into the focus cell.
+    repeat: str | None = None
+
+
+@dataclass(frozen=True)
+class FullPage:
+    page: int
+    focus: int
+    # The ring 收起 returns to: the canonical small ring at the focus the user
+    # had before entering the page, not the expanded ring they came from.
+    previous: Ring
+
+
+View = Ring | FullPage
+
+
+@dataclass(frozen=True)
+class State:
+    buffer: TextBuffer = field(default_factory=TextBuffer)
+    mode: Mode = Mode.CHINESE
+    layer: Layer = Layer.LETTERS
+    shift: bool = False
+    view: View = field(default_factory=lambda: Ring(RING_K, HOME))
+    # Bumped on every command; async results carry the token they were made for.
+    token: int = 0
+    # Where the previous projection put each action.  This is the only
+    # projection-derived field: layout stability needs the last placement, and
+    # keeping it here is what lets ``project`` stay a pure function.  Only
+    # ``Session.dispatch`` writes it, always from the projection it just made.
+    placed: tuple[tuple[str, int], ...] = ()
+
+    @property
+    def focus(self) -> int:
+        return self.view.focus
+
+    @property
+    def reveal(self) -> int:
+        return self.view.reveal if isinstance(self.view, Ring) else 0
+
+    @property
+    def positions(self) -> dict[str, int]:
+        return dict(self.placed)
+
+    def with_buffer(self, buffer: TextBuffer) -> "State":
+        return replace(self, buffer=buffer)
+
+    def next_token(self) -> "State":
+        return replace(self, token=self.token + 1)
+
+    def with_view(self, view: View) -> "State":
+        return replace(self, view=view)
