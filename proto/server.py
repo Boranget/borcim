@@ -17,7 +17,8 @@ import asyncio
 import json
 import sys
 import time
-from contextlib import asynccontextmanager
+from collections import deque
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 PROTO = Path(__file__).resolve().parent
@@ -101,28 +102,75 @@ def _send(session) -> dict:
     return {"type": "state", **snapshot(session, payload)}
 
 
+class Outbox:
+    """Coalesce state updates without dropping error replies.
+
+    Only the newest full snapshot matters to a slow client, so state messages
+    replace one another.  Protocol errors are queued in order: a malformed
+    message must neither kill the session nor hide the latest grid, and a
+    state update must not swallow the explanation of what went wrong.
+    """
+
+    def __init__(self) -> None:
+        self._state: dict | None = None
+        self._errors: deque[dict] = deque()
+        self._wake = asyncio.Event()
+
+    def state(self, message: dict) -> None:
+        self._state = message
+        self._wake.set()
+
+    def error(self, message: str) -> None:
+        if len(self._errors) >= 16:
+            self._errors.popleft()
+        self._errors.append({"type": "error", "message": message})
+        self._wake.set()
+
+    async def pump(self, ws: WebSocket) -> None:
+        while True:
+            await self._wake.wait()
+            self._wake.clear()
+            while self._errors:
+                await ws.send_json(self._errors.popleft())
+            if self._state is not None:
+                message, self._state = self._state, None
+                await ws.send_json(message)
+
+
+def _parse(message: object) -> Command:
+    """Translate one wire message into a command, rejecting bad shapes."""
+    if not isinstance(message, dict):
+        raise ValueError("message must be a JSON object")
+    kind = message.get("type")
+    if kind == "key":
+        key = message.get("key")
+        if not isinstance(key, str):
+            raise ValueError("key must be a string")
+        return Key(key)
+    if kind == "click":
+        action = message.get("action")
+        if not isinstance(action, str):
+            raise ValueError("action must be a string")
+        return Click(action)
+    if kind == "text":
+        text = message.get("text", "")
+        if not isinstance(text, str):
+            raise ValueError("text must be a string")
+        cursor = message.get("cursor")
+        if cursor is not None and (
+            isinstance(cursor, bool) or not isinstance(cursor, int)
+        ):
+            raise ValueError("cursor must be an integer or null")
+        return SetContext(text, cursor)
+    raise ValueError(f"unknown message: {kind}")
+
+
 @app.websocket("/ws")
 async def websocket(ws: WebSocket) -> None:
     await ws.accept()
     session, sid = services.open_session()
     loop = asyncio.get_running_loop()
-    out: asyncio.Queue[dict] = asyncio.Queue(maxsize=1)
-
-    def push(message: dict) -> None:
-        """Latest state wins; never block the input loop on a slow socket."""
-        if out.full():
-            try:
-                out.get_nowait()
-            except asyncio.QueueEmpty:
-                pass
-        try:
-            out.put_nowait(message)
-        except asyncio.QueueFull:
-            pass
-
-    async def pump() -> None:
-        while True:
-            await ws.send_json(await out.get())
+    outbox = Outbox()
 
     use_llm = qwen.enabled() and ws.query_params.get("llm", "1") not in {
         "0",
@@ -137,7 +185,7 @@ async def websocket(ws: WebSocket) -> None:
                 if token != session.ai_token:
                     return
                 session.dispatch(AiResult(token, suggestions))
-                push(_send(session))
+                outbox.state(_send(session))
 
             loop.call_soon_threadsafe(apply)
 
@@ -176,27 +224,24 @@ async def websocket(ws: WebSocket) -> None:
     completions = 0
     total_arrows = 0
     total_keys = 0
-    pump_task = asyncio.create_task(pump())
+    pump_task = asyncio.create_task(outbox.pump(ws))
     try:
-        push(_send(session))
+        outbox.state(_send(session))
         while True:
-            message = await ws.receive_json()
-            kind = message.get("type")
             try:
-                if kind == "key":
-                    name = str(message.get("key", ""))
-                    command = Key(name)
-                elif kind == "click":
-                    command = Click(str(message.get("action", "")))
-                elif kind == "text":
-                    command = SetContext(
-                        str(message.get("text", "")), message.get("cursor")
-                    )
-                else:
-                    push({"type": "error", "message": f"unknown message: {kind}"})
-                    continue
+                frame = await ws.receive_text()
+            except KeyError:
+                outbox.error("expected a text message")
+                continue
+            try:
+                message = json.loads(frame)
+            except json.JSONDecodeError:
+                outbox.error("invalid JSON")
+                continue
+            try:
+                command = _parse(message)
             except ValueError as exc:
-                push({"type": "error", "message": str(exc)})
+                outbox.error(str(exc))
                 continue
 
             keys += 1
@@ -216,7 +261,7 @@ async def websocket(ws: WebSocket) -> None:
                 # results against user keys.
                 session.dispatch(command)
             except ValueError as exc:
-                push({"type": "error", "message": str(exc)})
+                outbox.error(str(exc))
                 continue
 
             event = session.last_event
@@ -241,12 +286,14 @@ async def websocket(ws: WebSocket) -> None:
                 )
                 arrows = 0
                 keys = 0
-            push(_send(session))
+            outbox.state(_send(session))
             maybe_request()
     except WebSocketDisconnect:
         pass
     finally:
         pump_task.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await pump_task
         if ai is not None:
             ai.stop()
         services.close_session(sid)

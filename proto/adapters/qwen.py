@@ -278,10 +278,13 @@ class AsyncCompleter:
         self.on_result = on_result
         self.debounce = debounce
         self._queue: queue.Queue[Optional[str]] = queue.Queue(maxsize=1)
+        self._stopped = False
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
 
     def request(self, context: str) -> None:
+        if self._stopped:
+            return
         try:
             self._queue.get_nowait()
         except queue.Empty:
@@ -292,6 +295,12 @@ class AsyncCompleter:
             pass
 
     def stop(self) -> None:
+        """End this connection's worker, dropping any waiting context."""
+        self._stopped = True
+        try:
+            self._queue.get_nowait()
+        except queue.Empty:
+            pass
         try:
             self._queue.put_nowait(None)
         except queue.Full:
@@ -313,14 +322,15 @@ class AsyncCompleter:
 
                     traceback.print_exc()
                 result = []
-            if self._queue.empty():
-                try:
-                    self.on_result(context, result)
-                except Exception:
-                    if os.environ.get("BORCIM_LLM_DEBUG"):
-                        import traceback
+            if self._stopped or not self._queue.empty():
+                continue
+            try:
+                self.on_result(context, result)
+            except Exception:
+                if os.environ.get("BORCIM_LLM_DEBUG"):
+                    import traceback
 
-                        traceback.print_exc()
+                    traceback.print_exc()
 
 
 def enabled() -> bool:

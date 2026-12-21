@@ -290,6 +290,42 @@ class RimeSessionTest(unittest.TestCase):
         self.assertTrue(self.session.facts.composition.predictions)
         self.assertIn(ActionKind.ASSOCIATION, self.kinds())
 
+    def test_backspace_restores_the_previous_words_associations(self) -> None:
+        self.type("nihao")
+        self.session.dispatch(Key("enter"))
+        self.assertEqual(self.session.text, "你好")
+        first = self.labels(ActionKind.ASSOCIATION)
+        self.assertTrue(first)
+
+        self.type("wo")
+        self.tap("fn:expand")
+        target = next(
+            (
+                action.id
+                for action in self.projection.cells
+                if action.kind is ActionKind.CANDIDATE and action.label == "我"
+            ),
+            None,
+        )
+        self.assertIsNotNone(target, "我 should be on the first candidate page")
+        focused = self.projection.focused()
+        if focused.label == "我":
+            target = focused.id
+        else:
+            self.tap(target)
+        self.assertEqual(self.session.text, "你好我")
+        second = self.labels(ActionKind.ASSOCIATION)
+        self.assertTrue(second)
+        self.assertNotEqual(second, first)
+
+        self.session.dispatch(Key("backspace"))
+        self.assertEqual(self.session.text, "你好")
+        self.assertEqual(self.labels(ActionKind.ASSOCIATION), first)
+
+        self.session.dispatch(Key("backspace"))
+        self.assertEqual(self.session.text, "你")
+        self.assertNotIn(ActionKind.ASSOCIATION, self.kinds())
+
     def test_replacing_text_withholds_old_associations(self) -> None:
         self.type("nihao")
         self.session.dispatch(Key("enter"))

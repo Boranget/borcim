@@ -34,6 +34,7 @@ class AiSuggestions:
         self._worker.request(before)
 
     def stop(self) -> None:
+        self._tokens.clear()
         self._worker.stop()
 
     def _deliver(self, before: str, items: Sequence) -> None:

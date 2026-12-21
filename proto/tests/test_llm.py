@@ -66,6 +66,21 @@ class TestAsyncCompleter(unittest.TestCase):
         self.assertNotIn("我", fake.calls)
         self.assertNotIn("我明", fake.calls)
 
+    def test_stop_while_a_context_is_waiting_ends_the_worker(self) -> None:
+        fake = FakeCompleter()
+        worker = AsyncCompleter(fake, lambda *_: None, debounce=0.2)
+        worker.request("first")
+        for _ in range(100):
+            if worker._queue.empty():
+                break
+            time.sleep(0.005)
+        self.assertTrue(worker._queue.empty(), "worker should have taken 'first'")
+        worker.request("second")
+        worker.stop()
+        worker._thread.join(1.0)
+        self.assertFalse(worker._thread.is_alive())
+        self.assertEqual(fake.calls, [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

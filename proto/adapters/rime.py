@@ -11,7 +11,10 @@ sees associations that belong to the text on screen:
 * RIME predicts from the last segment it committed.  Editing committed text
   (backspace, accepting a phrase completion, replacing the buffer) bypasses
   that history, so predictions are withheld unless the text before the cursor
-  still ends with the last RIME commit.
+  still ends with the last RIME commit.  Predictions seen for each committed
+  segment are remembered for the session: when backspace removes the last of
+  several segments, the associations that belonged to the segment before it
+  come back instead of an empty grid.
 * Backspace tells the predictor to clear its association menu, and it then
   stays quiet until the next commit.  When a false start is erased back to
   empty pre-edit, one harmless key plus clear asks RIME to predict again for
@@ -37,6 +40,8 @@ class RimeBackend:
         self.sid = sid
         # The text of the last segment RIME committed in this session.
         self._last_commit: str | None = None
+        # Associations RIME offered for each committed segment (first page).
+        self._remembered: dict[str, tuple[Candidate, ...]] = {}
         # Set by a backspace press; consumed by the next composition() call.
         self._refresh_pending = False
 
@@ -90,8 +95,16 @@ class RimeBackend:
                 page_no=context.page_no,
                 last_page=context.is_last_page,
             )
+        if self._matches(before):
+            if self._last_commit is not None and context.page_no == 0 and (
+                page or self._last_commit not in self._remembered
+            ):
+                self._remembered[self._last_commit] = page
+            predictions = page
+        else:
+            predictions = self._remembered_for(before)
         return Composition(
-            predictions=page if self._matches(before) else (),
+            predictions=predictions,
             page_no=context.page_no,
             last_page=context.is_last_page,
         )
@@ -110,6 +123,15 @@ class RimeBackend:
         if self._last_commit is None:
             return before == ""
         return before.endswith(self._last_commit)
+
+    def _remembered_for(self, before: str) -> tuple[Candidate, ...]:
+        """Associations of the longest committed suffix of ``before``."""
+        best: tuple[Candidate, ...] = ()
+        longest = 0
+        for text, page in self._remembered.items():
+            if len(text) > longest and before.endswith(text):
+                best, longest = page, len(text)
+        return best
 
     def _repredict(self) -> None:
         """Ask the predictor to offer associations for the last commit again.

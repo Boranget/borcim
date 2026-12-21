@@ -28,6 +28,9 @@ class FakeBackend:
         # The last segment committed; predictions only fit a buffer that
         # still ends with it (an external edit bypasses the backend history).
         self.last_commit: str | None = None
+        # Associations per committed segment, offered again when backspace
+        # returns to an earlier segment.
+        self.remembered: dict[str, tuple[Candidate, ...]] = {}
         self.page_no = 0
         self.last_page = True
         self.cancels = 0
@@ -62,7 +65,10 @@ class FakeBackend:
 
     def _predict(self, text: str) -> tuple[Candidate, ...]:
         self.last_commit = text
-        return tuple(Candidate(word) for word in self.after.get(text, ()))
+        page = tuple(Candidate(word) for word in self.after.get(text, ()))
+        if page or text not in self.remembered:
+            self.remembered[text] = page
+        return page
 
     def commit(self) -> str | None:
         if not self.preedit:
@@ -104,13 +110,23 @@ class FakeBackend:
             return before == ""
         return before.endswith(self.last_commit)
 
+    def _remembered_for(self, before: str) -> tuple[Candidate, ...]:
+        best: tuple[Candidate, ...] = ()
+        longest = 0
+        for text, page in self.remembered.items():
+            if len(text) > longest and before.endswith(text):
+                best, longest = page, len(text)
+        return best
+
     def composition(self, before: str = "") -> Composition:
+        if self._predictions_match(before):
+            predictions = self.predictions
+        else:
+            predictions = self._remembered_for(before)
         return Composition(
             preedit=self.preedit,
             candidates=self.candidates,
-            predictions=self.predictions
-            if self._predictions_match(before)
-            else (),
+            predictions=predictions,
             page_no=self.page_no,
             last_page=self.last_page,
         )

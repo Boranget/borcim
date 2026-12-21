@@ -217,6 +217,26 @@ class PredictionContextTest(unittest.TestCase):
         self.assertEqual(session.text, "你")
         self.assertEqual(labels(session, ActionKind.ASSOCIATION), expected)
 
+    def test_backspace_restores_the_previous_words_associations(self) -> None:
+        session = build(
+            words={"ni": ("你",), "hao": ("好",)},
+            after={"你": ("们", "的"), "好": ("吗",)},
+        )
+        type_letters(session, "ni")
+        tap(session, "cand:0")
+        type_letters(session, "hao")
+        tap(session, "cand:0")
+        self.assertEqual(session.text, "你好")
+        self.assertEqual(labels(session, ActionKind.ASSOCIATION), {"吗"})
+
+        session.dispatch(Key("backspace"))
+        self.assertEqual(session.text, "你")
+        self.assertEqual(labels(session, ActionKind.ASSOCIATION), {"们", "的"})
+
+        session.dispatch(Key("backspace"))
+        self.assertEqual(session.text, "")
+        self.assertFalse(labels(session, ActionKind.ASSOCIATION))
+
 
 class NavigationTest(unittest.TestCase):
     """Arrows move the cursor; the bubbles stay where they are."""
