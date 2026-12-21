@@ -199,6 +199,24 @@ class PredictionContextTest(unittest.TestCase):
         session.dispatch(SetContext("今天"))
         self.assertNotIn("好", labels(session, ActionKind.ASSOCIATION))
 
+    def test_cancelling_a_false_start_keeps_associations(self) -> None:
+        session = build(
+            words={"ni": ("你", "尼")},
+            after={"你": ("好", "们")},
+        )
+        type_letters(session, "ni")
+        tap(session, "cand:0")
+        expected = labels(session, ActionKind.ASSOCIATION)
+        self.assertEqual(expected, {"好", "们"})
+
+        type_letters(session, "n")
+        self.assertEqual(session.facts.composition.preedit, "n")
+        self.assertFalse(labels(session, ActionKind.ASSOCIATION))
+        tap(session, "fn:cancel")
+        self.assertEqual(session.facts.composition.preedit, "")
+        self.assertEqual(session.text, "你")
+        self.assertEqual(labels(session, ActionKind.ASSOCIATION), expected)
+
 
 class NavigationTest(unittest.TestCase):
     """Arrows move the cursor; the bubbles stay where they are."""
@@ -366,6 +384,57 @@ class InvariantTest(unittest.TestCase):
         before = session.text
         tap(session, "cand:9")
         self.assertEqual(session.text, before)
+
+    def test_random_command_streams_keep_the_grid_well_formed(self) -> None:
+        """A seeded mixing of keys, clicks, edits and late AI answers."""
+        import random
+
+        words = {
+            "n": ("嗯",),
+            "ni": ("你", "尼"),
+            "nihao": ("你好",),
+            "wo": ("我",),
+            "de": ("的",),
+            "hao": ("好", "号"),
+        }
+        after = {
+            "你": ("好", "们"),
+            "好": ("吗", "的"),
+            "我": ("是", "的"),
+            "的": ("话",),
+            "你好": ("吗",),
+        }
+        keys = ["up", "down", "left", "right", "enter", "space", "backspace", "escape"]
+        texts = ["", "我", "你好", "今天天气", "abc", "我想看电影"]
+        suggestion = Suggestion(
+            "看电影", "看电影", 0.8, source=SuggestionSource.AI
+        )
+        for seed in range(8):
+            rng = random.Random(seed)
+            session = build(words=words, after=after, suggestions=())
+            for step in range(120):
+                cells = [
+                    action
+                    for action in session.projection.cells
+                    if not action.inert
+                ]
+                roll = rng.random()
+                if roll < 0.45:
+                    command = Key(rng.choice(keys))
+                elif roll < 0.85:
+                    command = Click(rng.choice(cells).id)
+                elif roll < 0.93:
+                    cursor = None if rng.random() < 0.5 else rng.randrange(0, 6)
+                    command = SetContext(rng.choice(texts), cursor)
+                else:
+                    command = AiResult(session.ai_token, (suggestion,))
+                session.dispatch(command)
+                self.assert_grid(session)
+                self.assertFalse(
+                    session.facts.composition.preedit
+                    and session.state.layer.value != "letters",
+                    f"seed {seed} step {step}: pre-edit leaked into another layer",
+                )
 
     def test_set_context_replaces_text_and_cancels_the_preedit(self) -> None:
         session = build()
