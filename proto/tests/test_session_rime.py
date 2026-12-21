@@ -22,7 +22,7 @@ from adapters.scoring import PinyinScoring  # noqa: E402
 from adapters.setup_user_proto import setup_user_proto  # noqa: E402
 from adapters.suggestions import PhraseSuggestions  # noqa: E402
 from app.session import Session  # noqa: E402
-from core import Click, Key, default_config  # noqa: E402
+from core import Click, Key, SetContext, default_config  # noqa: E402
 from core.actions import ActionKind  # noqa: E402
 from core.grid import CELLS, cell_index, distance  # noqa: E402
 from core.state import Mode  # noqa: E402
@@ -269,6 +269,47 @@ class RimeSessionTest(unittest.TestCase):
         # A phrase completion may duplicate one association label and is shown
         # once; expanding still reveals the rest of the page.
         self.assertGreaterEqual(len(self.labels(ActionKind.ASSOCIATION)), 8)
+
+    def test_deleting_committed_text_withholds_stale_associations(self) -> None:
+        self.type("nihao")
+        self.session.dispatch(Key("enter"))
+        self.assertEqual(self.session.text, "你好")
+        self.assertTrue(self.session.facts.composition.predictions)
+
+        self.session.dispatch(Key("backspace"))
+        self.assertEqual(self.session.text, "你")
+        self.assertEqual(self.session.facts.composition.predictions, ())
+        self.assertNotIn(ActionKind.ASSOCIATION, self.kinds())
+
+        # The next commit is a new context; RIME predicts for it again.
+        self.type("wo")
+        focused = self.projection.focused()
+        self.assertEqual(focused.kind, ActionKind.CANDIDATE)
+        self.session.dispatch(Key("enter"))
+        self.assertEqual(self.session.text, "你" + focused.label)
+        self.assertTrue(self.session.facts.composition.predictions)
+        self.assertIn(ActionKind.ASSOCIATION, self.kinds())
+
+    def test_replacing_text_withholds_old_associations(self) -> None:
+        self.type("nihao")
+        self.session.dispatch(Key("enter"))
+        self.assertTrue(self.session.facts.composition.predictions)
+        self.session.dispatch(SetContext("今天"))
+        self.assertEqual(self.session.text, "今天")
+        self.assertEqual(self.session.facts.composition.predictions, ())
+
+    def test_false_start_backspace_restores_associations(self) -> None:
+        self.type("nihao")
+        self.session.dispatch(Key("enter"))
+        expected = self.labels(ActionKind.ASSOCIATION)
+        self.assertTrue(expected, "a committed word should offer associations")
+
+        self.type("n")
+        self.assertTrue(self.preedit)
+        self.tap("fn:backspace")
+        self.assertEqual(self.preedit, "")
+        self.assertEqual(self.session.text, "你好")
+        self.assertEqual(self.labels(ActionKind.ASSOCIATION), expected)
 
     def test_backspace_close_on_number_layers(self) -> None:
         for entry, layer, limit in (

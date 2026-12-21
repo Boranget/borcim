@@ -33,8 +33,13 @@ class CompositionBackend(Protocol):
     def page(self, direction: int) -> None:
         """Advance (``+1``) or rewind (``-1``) the candidate page."""
 
-    def composition(self) -> Composition:
-        """The current pre-edit, candidates and predictions."""
+    def composition(self, before: str = "") -> Composition:
+        """The current pre-edit, candidates and predictions.
+
+        ``before`` is the text ahead of the cursor.  A backend whose
+        predictions are tied to a committed prefix uses it to withhold
+        predictions that no longer belong to the text on screen.
+        """
 
 
 class SuggestionProvider(Protocol):

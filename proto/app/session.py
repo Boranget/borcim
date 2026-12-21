@@ -175,7 +175,7 @@ class Session:
         if state.layer is not Layer.LETTERS or state.mode is not Mode.CHINESE:
             composition = Composition()
         else:
-            composition = self.backend.composition()
+            composition = self.backend.composition(buffer.before)
 
         letters: dict[str, float] = {}
         if state.layer is Layer.LETTERS:

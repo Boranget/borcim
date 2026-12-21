@@ -25,6 +25,9 @@ class FakeBackend:
         self.preedit = ""
         self.candidates: tuple[Candidate, ...] = ()
         self.predictions: tuple[Candidate, ...] = ()
+        # The last segment committed; predictions only fit a buffer that
+        # still ends with it (an external edit bypasses the backend history).
+        self.last_commit: str | None = None
         self.page_no = 0
         self.last_page = True
         self.cancels = 0
@@ -57,23 +60,32 @@ class FakeBackend:
             return self.commit()
         raise ValueError(f"unknown press: {key}")
 
+    def _predict(self, text: str) -> tuple[Candidate, ...]:
+        self.last_commit = text
+        return tuple(Candidate(word) for word in self.after.get(text, ()))
+
     def commit(self) -> str | None:
         if not self.preedit:
             return None
         text = self._current()[0]
         self.preedit = ""
         self.candidates = ()
-        self.predictions = tuple(Candidate(word) for word in self.after.get(text, ()))
+        self.predictions = self._predict(text)
         return text
 
     def select(self, index: int) -> str | None:
-        words = self._current()
-        if not 0 <= index < len(words):
-            return None
-        text = words[index]
+        if self.preedit:
+            words = self._current()
+            if not 0 <= index < len(words):
+                return None
+            text = words[index]
+        else:
+            if not 0 <= index < len(self.predictions):
+                return None
+            text = self.predictions[index].text
         self.preedit = ""
         self.candidates = ()
-        self.predictions = tuple(Candidate(word) for word in self.after.get(text, ()))
+        self.predictions = self._predict(text)
         return text
 
     def cancel(self) -> None:
@@ -87,11 +99,18 @@ class FakeBackend:
             self.predictions
         )
 
-    def composition(self) -> Composition:
+    def _predictions_match(self, before: str) -> bool:
+        if self.last_commit is None:
+            return before == ""
+        return before.endswith(self.last_commit)
+
+    def composition(self, before: str = "") -> Composition:
         return Composition(
             preedit=self.preedit,
             candidates=self.candidates,
-            predictions=self.predictions,
+            predictions=self.predictions
+            if self._predictions_match(before)
+            else (),
             page_no=self.page_no,
             last_page=self.last_page,
         )

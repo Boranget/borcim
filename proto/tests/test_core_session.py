@@ -167,6 +167,39 @@ class FlowTest(unittest.TestCase):
         self.assertTrue(session.text.endswith("\n"))
 
 
+class PredictionContextTest(unittest.TestCase):
+    """Associations follow the text: a chain continues, edits withdraw them."""
+
+    def test_association_selects_and_continues(self) -> None:
+        session = build(
+            words={"ni": ("你",)},
+            after={"你": ("好",), "好": ("吗",)},
+        )
+        type_letters(session, "ni")
+        tap(session, "cand:0")
+        self.assertIn("好", labels(session, ActionKind.ASSOCIATION))
+        tap(session, "assoc:0")
+        self.assertEqual(session.text, "你好")
+        self.assertIn("吗", labels(session, ActionKind.ASSOCIATION))
+
+    def test_deleting_committed_text_drops_stale_associations(self) -> None:
+        session = build(words={"nihao": ("你好",)}, after={"你好": ("吗",)})
+        type_letters(session, "nihao")
+        tap(session, "cand:0")
+        self.assertIn("吗", labels(session, ActionKind.ASSOCIATION))
+        session.dispatch(Key("backspace"))
+        self.assertEqual(session.text, "你")
+        self.assertNotIn("吗", labels(session, ActionKind.ASSOCIATION))
+
+    def test_replacing_text_drops_old_associations(self) -> None:
+        session = build(words={"ni": ("你",)}, after={"你": ("好",)})
+        type_letters(session, "ni")
+        tap(session, "cand:0")
+        self.assertIn("好", labels(session, ActionKind.ASSOCIATION))
+        session.dispatch(SetContext("今天"))
+        self.assertNotIn("好", labels(session, ActionKind.ASSOCIATION))
+
+
 class NavigationTest(unittest.TestCase):
     """Arrows move the cursor; the bubbles stay where they are."""
 
