@@ -77,7 +77,7 @@ app.innerHTML = `
     </main>
 
     <footer class="bottom">
-      <div class="hint"><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> 移动 <kbd>Enter</kbd> 确认</div>
+      <div class="hint" id="hint"><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> 移动 <kbd>Enter</kbd> 确认</div>
       <div class="connection" id="connection"><i></i><span>连接中</span></div>
     </footer>
   </div>
@@ -88,6 +88,7 @@ const grid = document.querySelector<HTMLDivElement>("#grid")!;
 const committedEl = document.querySelector<HTMLDivElement>("#committed")!;
 const preeditEl = document.querySelector<HTMLDivElement>("#preedit")!;
 const statusEl = document.querySelector<HTMLDivElement>("#status")!;
+const hintEl = document.querySelector<HTMLDivElement>("#hint")!;
 const connectionEl = document.querySelector<HTMLDivElement>("#connection")!;
 const toastEl = document.querySelector<HTMLDivElement>("#toast")!;
 
@@ -241,6 +242,23 @@ let lastCommitted: string | null = null;
 let lastCursor = -1;
 let lastPreedit: string | null = null;
 let lastStatus = "";
+let lastHint = "";
+
+function hintMarkup(state: Snapshot): string {
+  const move = `<kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> 移动 <kbd>Enter</kbd> 确认`;
+  if (state.keypad === "t9" && state.layer === "letters") {
+    return (
+      `<span class="key-hint"><kbd>2</kbd>–<kbd>9</kbd> 字母组</span>` +
+      `<span class="key-hint"><kbd>0</kbd> 空格</span>` +
+      `<span class="key-hint"><kbd>1</kbd> 符号</span>` +
+      move
+    );
+  }
+  if (state.layer === "digits") {
+    return `<span class="key-hint"><kbd>0</kbd>–<kbd>9</kbd> 直输数字</span>` + move;
+  }
+  return move;
+}
 
 function render(state: Snapshot) {
   if (state.committed !== lastCommitted || state.cursor !== lastCursor) {
@@ -298,6 +316,11 @@ function render(state: Snapshot) {
     lastStatus = statusHtml;
     statusEl.innerHTML = statusHtml;
   }
+  const hint = hintMarkup(state);
+  if (hint !== lastHint) {
+    lastHint = hint;
+    hintEl.innerHTML = hint;
+  }
 
   let fontsDirty = false;
   const poppers: HTMLButtonElement[] = [];
@@ -316,6 +339,7 @@ function render(state: Snapshot) {
         view.button.setAttribute("aria-selected", "false");
         view.label.textContent = "";
         view.sub.textContent = "";
+        view.sub.classList.remove("shortcut");
         view.prob.style.width = "0%";
         view.sig = "empty";
         view.baseClass = "cell empty";
@@ -353,6 +377,9 @@ function render(state: Snapshot) {
       const hasSub =
         cell.kind !== "candidate" && cell.kind !== "association" && cell.hint !== "";
       view.sub.textContent = hasSub ? cell.hint : "";
+      // A digit under a key/function bubble is a physical digit shortcut
+      // (nine-key groups, 0 space, 1 symbols); draw it as a corner keycap.
+      view.sub.classList.toggle("shortcut", hasSub && /^[0-9]$/.test(cell.hint));
       view.hasSub = hasSub;
       view.kind = cell.kind;
       view.button.setAttribute("aria-label", cell.hint ? `${cell.label} ${cell.hint}` : cell.label);
@@ -453,9 +480,26 @@ const keyMap: Record<string, string> = {
   " ": "space",
 };
 
+// Physical digit keys are sent by name; the core decides whether they mean a
+// nine-key letter group, space/symbols or a direct digit in the current layer.
+function digitKey(event: KeyboardEvent): string | null {
+  if (event.key.length === 1 && event.key >= "0" && event.key <= "9") {
+    return event.key;
+  }
+  // Some TV/remote webviews report the physical code with an unknown key.
+  // Do not fall back for shifted symbols such as "@" on a PC layout.
+  if (
+    (event.key === "" || event.key === "Unidentified") &&
+    /^(?:Digit|Numpad)[0-9]$/.test(event.code)
+  ) {
+    return event.code.slice(-1);
+  }
+  return null;
+}
+
 window.addEventListener("keydown", (event) => {
   if (event.ctrlKey || event.altKey || event.metaKey) return;
-  const key = keyMap[event.key];
+  const key = keyMap[event.key] ?? digitKey(event);
   if (!key) return;
   event.preventDefault();
   if (event.repeat && key !== "up" && key !== "down" && key !== "left" && key !== "right") return;

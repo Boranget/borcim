@@ -14,7 +14,10 @@ The simulated user reads the grid and only uses five keys:
 Reported cost: keys (every arrow/Enter), arrows by source, dispatch latency.
 ``--keypad both`` runs every sentence once on the full 26-key layout and once on
 the nine-key (T9) layout and compares keys per character, candidate selections,
-association hit rate and dispatch latency.
+association hit rate and dispatch latency.  ``--digits`` drives the physical
+number keys on a numeric keypad/remote as shortcuts (2-9 letter groups, 0 space,
+1 symbols in nine-key letters; 0-9 digits on the digit layer), measuring the
+saving against arrow navigation while the five-key path stays available.
 """
 
 from __future__ import annotations
@@ -70,8 +73,11 @@ class TimedDriver(ev.Driver):
         self.associations_accepted = 0
         self.association_offers = 0
         self.association_hits = 0
+        self.digit_keys = 0
 
     def press(self, key: str) -> None:
+        if len(key) == 1 and key.isdigit():
+            self.digit_keys += 1
         started = time.perf_counter()
         super().press(key)
         self.latencies.append((time.perf_counter() - started) * 1000.0)
@@ -116,7 +122,7 @@ def observe_associations(driver: TimedDriver, target: str) -> None:
 
 
 def type_content(
-    driver: TimedDriver, target: str, verbose: bool = False
+    driver: TimedDriver, target: str, verbose: bool = False, digits: bool = False
 ) -> tuple[bool, list[str]]:
     session = driver.session
     notes: list[str] = []
@@ -152,7 +158,9 @@ def type_content(
                         if not driver.go_tracked("fn:shift", "other"):
                             notes.append("shift key missing")
                             return False, notes
-                    if not driver.go_tracked(f"letter:{digit}", "letter"):
+                    if digits:
+                        driver.press(digit)
+                    elif not driver.go_tracked(f"letter:{digit}", "letter"):
                         notes.append(f"nine-key {digit!r} for {letter!r} missing")
                         return False, notes
                 if session.facts.composition.preedit != code:
@@ -188,7 +196,14 @@ def type_content(
         if char == " ":
             # Keep English mode: the space separates two English words and the
             # next-word predictions must survive it.
-            driver.go_tracked("fn:space", "other")
+            if (
+                digits
+                and session.state.keypad is Keypad.T9
+                and session.state.layer is Layer.LETTERS
+            ):
+                driver.press("0")
+            else:
+                driver.go_tracked("fn:space", "other")
             if not session.text.endswith(" "):
                 notes.append("space missing")
                 break
@@ -201,7 +216,8 @@ def type_content(
             if session.state.layer is not Layer.LETTERS:
                 driver.go_tracked("fn:letters", "other")
             syllable = ev.pinyin_of(char)
-            if session.state.keypad is Keypad.T9:
+            t9 = session.state.keypad is Keypad.T9
+            if t9:
                 typed_keys = t9_code(syllable)
                 key_prefix = "nine-key "
             else:
@@ -209,6 +225,9 @@ def type_content(
                 key_prefix = "letter "
             typed = True
             for ch in typed_keys:
+                if digits and t9:
+                    driver.press(ch)
+                    continue
                 if not driver.go_tracked(f"letter:{ch}", "letter"):
                     notes.append(f"{key_prefix}{ch!r} missing")
                     typed = False
@@ -234,7 +253,9 @@ def type_content(
         if char in DIGIT_CELLS:
             if session.state.layer is not Layer.DIGITS:
                 driver.go_tracked("fn:digits", "other")
-            if not driver.go_tracked(f"dig:{char}", "digit"):
+            if digits and char in "0123456789":
+                driver.press(char)
+            elif not driver.go_tracked(f"dig:{char}", "digit"):
                 notes.append(f"digit key {char!r} missing")
                 break
             if not session.text.endswith(char):
@@ -292,6 +313,7 @@ def run(
     rows: list[tuple[str, str, str]],
     keypads: tuple[Keypad, ...] = (Keypad.FULL,),
     verbose: bool = False,
+    digits: bool = False,
 ) -> dict[str, tuple[list[dict], dict]]:
     setup_user_proto()
     model = PinyinLetterModel.from_dict()
@@ -329,13 +351,16 @@ def run(
                         session.dispatch(Click("fn:keypad"))
                     driver = TimedDriver(session)
                     started = time.perf_counter()
-                    ok, notes = type_content(driver, target, verbose=verbose)
+                    ok, notes = type_content(
+                        driver, target, verbose=verbose, digits=digits
+                    )
                     elapsed = (time.perf_counter() - started) * 1000.0
                     row = {
                         "target": target,
                         "tag": tag,
                         "source": source,
                         "keypad": keypad.value,
+                        "digits": digits,
                         "ok": ok,
                         "text": session.text,
                         "chars": len(target),
@@ -345,6 +370,7 @@ def run(
                         "candidate_arrows": driver.candidate_arrows,
                         "suggestion_arrows": driver.completion_arrows,
                         "other_arrows": driver.other_arrows,
+                        "digit_keys": driver.digit_keys,
                         "candidates_selected": driver.candidates_selected,
                         "completions_accepted": driver.completions_accepted,
                         "associations_accepted": driver.associations_accepted,
@@ -367,6 +393,7 @@ def run(
             keys = sum(r["keys"] for r in results)
             summary = {
                 "keypad": keypad.value,
+                "digits": digits,
                 "sentences": len(results),
                 "passed": sum(1 for r in results if r["ok"]),
                 "chars": chars,
@@ -377,6 +404,7 @@ def run(
                 "candidate_arrows": sum(r["candidate_arrows"] for r in results),
                 "suggestion_arrows": sum(r["suggestion_arrows"] for r in results),
                 "other_arrows": sum(r["other_arrows"] for r in results),
+                "digit_keys": sum(r["digit_keys"] for r in results),
                 "candidates_selected": sum(
                     r["candidates_selected"] for r in results
                 ),
@@ -432,7 +460,8 @@ def print_report(results: list[dict], summary: dict) -> None:
     print(
         f"TOTAL {summary['passed']}/{summary['sentences']} ok | "
         f"{summary['chars']} chars {summary['keys']} keys "
-        f"({summary['keys_per_char']} keys/char) {summary['arrows']} arrows "
+        f"({summary['keys_per_char']} keys/char, {summary['digit_keys']} digit keys) "
+        f"{summary['arrows']} arrows "
         f"[letter {summary['letter_arrows']}, candidate {summary['candidate_arrows']}, "
         f"suggestion {summary['suggestion_arrows']}, other {summary['other_arrows']}] | "
         f"{summary['candidates_selected']} candidate selections | "
@@ -457,8 +486,8 @@ def print_comparison(reports: dict[str, tuple[list[dict], dict]]) -> None:
     print("\n=== keypad comparison ===")
     header = (
         f"{'keypad':6s} {'ok':>7s} {'keys':>6s} {'keys/ch':>7s} "
-        f"{'cand sel':>8s} {'assoc hit':>11s} {'assoc acc':>9s} "
-        f"{'med ms':>7s} {'p95 ms':>7s}"
+        f"{'digits':>6s} {'cand sel':>8s} {'assoc hit':>11s} "
+        f"{'assoc acc':>9s} {'med ms':>7s} {'p95 ms':>7s}"
     )
     print(header)
     print("-" * len(header))
@@ -473,6 +502,7 @@ def print_comparison(reports: dict[str, tuple[list[dict], dict]]) -> None:
         print(
             f"{name:6s} {summary['passed']:3d}/{summary['sentences']:<3d} "
             f"{summary['keys']:6d} {summary['keys_per_char']:7.2f} "
+            f"{summary['digit_keys']:6d} "
             f"{summary['candidates_selected']:8d} {hit:>11s} "
             f"{summary['associations_accepted']:9d} "
             f"{summary['dispatch_ms']['median']:7.3f} "
@@ -491,6 +521,11 @@ def main() -> None:
         default="both",
         help="keyboard layout(s) to drive",
     )
+    parser.add_argument(
+        "--digits",
+        action="store_true",
+        help="use physical number keys as shortcuts where a remote/keyboard has them",
+    )
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
 
@@ -503,7 +538,7 @@ def main() -> None:
         "t9": (Keypad.T9,),
         "both": (Keypad.FULL, Keypad.T9),
     }[args.keypad]
-    reports = run(rows, choices, verbose=args.verbose)
+    reports = run(rows, choices, verbose=args.verbose, digits=args.digits)
     for results, summary in reports.values():
         print_report(results, summary)
     if len(reports) > 1:

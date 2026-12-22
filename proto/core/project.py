@@ -32,6 +32,7 @@ from .facts import Facts, SuggestionSource
 from .grid import CELLS
 from .layers import KeyDef, LayerSpec
 from .layout import Projection, layout
+from .shortcuts import T9_FUNCTION_DIGITS
 from .state import FullPage, Keypad, Layer, Mode, Ring, State
 
 
@@ -190,6 +191,10 @@ def _functions(
         elif name in ("digits", "symbols", "letters"):
             weight = 0.06 if name == "letters" else (0.05 if state.layer is Layer.LETTERS else 0.03)
 
+        hint = _HINTS.get(name, "")
+        if state.keypad is Keypad.T9 and state.layer is Layer.LETTERS:
+            hint = T9_FUNCTION_DIGITS.get(name, hint)
+
         cell = definition.home if spec.fix_functions else None
         out.append(
             Action(
@@ -204,7 +209,7 @@ def _functions(
                     ring=ring_rule,
                     keep=1.0,
                 ),
-                hint=_HINTS.get(name, ""),
+                hint=hint,
             )
         )
     return out

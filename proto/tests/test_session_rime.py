@@ -250,6 +250,32 @@ class RimeSessionTest(unittest.TestCase):
         self.assertEqual(self.session.text, "你好")
         self.assertIn(ActionKind.ASSOCIATION, self.kinds())
 
+    def test_nine_key_physical_digit_keys_chinese(self) -> None:
+        self.tap("fn:keypad")
+        for digit in "64426":
+            self.session.dispatch(Key(digit))
+        self.assertEqual(self.preedit, "64 426")
+        self.assertIn("你好", self.labels(ActionKind.CANDIDATE))
+        self.session.dispatch(Key("0"))
+        self.assertEqual(self.session.text, "你好")
+        self.assertEqual(self.preedit, "")
+        self.session.dispatch(Key("0"))
+        self.assertEqual(self.session.text, "你好 ")
+        self.session.dispatch(Key("1"))
+        self.assertEqual(self.session.state.layer.value, "symbols")
+        self.assertFalse(self.preedit)
+
+    def test_nine_key_physical_digit_keys_english(self) -> None:
+        self.tap("fn:keypad")
+        self.tap("fn:mode")
+        for digit in "9434":
+            self.session.dispatch(Key(digit))
+        self.assertEqual(self.preedit, "9434")
+        self.assertIn("wifi", self.labels(ActionKind.CANDIDATE))
+        self.session.dispatch(Key("enter"))
+        self.assertEqual(self.session.text, "wifi")
+        self.assertIn("settings", self.labels(ActionKind.ASSOCIATION))
+
     def test_nine_key_typing_resets_and_keeps_digits_out_of_the_text(self) -> None:
         self.tap("fn:keypad")
         self.type_t9("9426")

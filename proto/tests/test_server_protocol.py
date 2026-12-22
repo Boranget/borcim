@@ -42,7 +42,7 @@ class FakeServices:
             services={
                 Mode.CHINESE: ModeServices(
                     backend=FakeBackend(
-                        words={"ni": ("你", "尼")},
+                        words={"ni": ("你", "尼"), "64": ("你",)},
                         after={"你": ("好", "们")},
                     ),
                     scoring=FakeScoring(),
@@ -140,6 +140,45 @@ class ServerProtocolTest(unittest.TestCase):
             state = first if first["type"] == "state" else second
             self.assertEqual(state["preedit"], "n")
             self.assertEqual(state["committed"], "")
+
+    def test_nine_key_physical_digit_keys_and_digit_layer(self) -> None:
+        client = self.connect()
+        with client.websocket_connect("/ws?llm=0") as ws:
+            ws.receive_json()
+            # The same digits do nothing on the 26-key letters layer.
+            ws.send_json({"type": "key", "key": "6"})
+            state = ws.receive_json()
+            self.assertEqual(state["type"], "state")
+            self.assertEqual(state["preedit"], "")
+            self.assertEqual(state["committed"], "")
+
+            ws.send_json({"type": "click", "action": "fn:keypad"})
+            state = ws.receive_json()
+            self.assertEqual(state["keypad"], "t9")
+            cells = {cell["id"]: cell for cell in state["cells"]}
+            self.assertEqual(cells["letter:6"]["hint"], "6")
+            self.assertEqual(cells["fn:space"]["hint"], "0")
+            self.assertEqual(cells["fn:symbols"]["hint"], "1")
+
+            ws.send_json({"type": "key", "key": "6"})
+            self.assertEqual(ws.receive_json()["preedit"], "6")
+            ws.send_json({"type": "key", "key": "4"})
+            self.assertEqual(ws.receive_json()["preedit"], "64")
+            ws.send_json({"type": "key", "key": "0"})
+            state = ws.receive_json()
+            self.assertEqual(state["committed"], "你")
+            self.assertEqual(state["preedit"], "")
+            ws.send_json({"type": "key", "key": "0"})
+            self.assertEqual(ws.receive_json()["committed"], "你 ")
+
+            # Digit keys insert digits directly on the digit layer.
+            ws.send_json({"type": "click", "action": "fn:digits"})
+            state = ws.receive_json()
+            self.assertEqual(state["layer"], "digits")
+            ws.send_json({"type": "key", "key": "8"})
+            self.assertEqual(ws.receive_json()["committed"], "你 8")
+            ws.send_json({"type": "key", "key": "0"})
+            self.assertEqual(ws.receive_json()["committed"], "你 80")
 
     def test_five_key_flow_and_unknown_click(self) -> None:
         client = self.connect()

@@ -28,7 +28,7 @@ from core import (  # noqa: E402
 from core.actions import ActionKind  # noqa: E402
 from core.grid import CELLS, neighbour  # noqa: E402
 from core.layers import T9_GROUPS  # noqa: E402
-from core.state import Keypad  # noqa: E402
+from core.state import Keypad, Layer  # noqa: E402
 from fakes import FakeBackend, FakeProvider, FakeScoring  # noqa: E402
 
 WORDS = {
@@ -276,6 +276,90 @@ class KeypadTest(unittest.TestCase):
         self.assertEqual(session.state.keypad, Keypad.T9)
         self.assertEqual(session.state.reveal, 10)
         self.assertNotIsInstance(session.state.view, FullPage)
+
+
+class DigitShortcutTest(unittest.TestCase):
+    def test_t9_digit_keys_compose_and_zero_is_space(self) -> None:
+        session = build(words={"64426": ("你好",)})
+        tap(session, "fn:keypad")
+        for digit in "64426":
+            session.dispatch(Key(digit))
+        self.assertEqual(session.facts.composition.preedit, "64426")
+        self.assertIn("你好", labels(session, ActionKind.CANDIDATE))
+
+        session.dispatch(Key("0"))
+        self.assertEqual(session.text, "你好")
+        self.assertEqual(session.facts.composition.preedit, "")
+        session.dispatch(Key("0"))
+        self.assertEqual(session.text, "你好 ")
+
+    def test_t9_digits_match_clicking_the_group(self) -> None:
+        first = build(words={"2": ("啊",)})
+        second = build(words={"2": ("啊",)})
+        for session in (first, second):
+            tap(session, "fn:keypad")
+        first.dispatch(Key("2"))
+        tap(second, "letter:2")
+        self.assertEqual(first.text, second.text)
+        self.assertEqual(
+            first.facts.composition.preedit, second.facts.composition.preedit
+        )
+        self.assertEqual(first.state.focus, second.state.focus)
+        self.assertEqual(
+            [action.id for action in first.projection.cells],
+            [action.id for action in second.projection.cells],
+        )
+
+    def test_one_opens_symbols_and_commits_preedit(self) -> None:
+        session = build(words={"6": ("哦",)})
+        tap(session, "fn:keypad")
+        session.dispatch(Key("6"))
+        session.dispatch(Key("1"))
+        self.assertEqual(session.state.layer, Layer.SYMBOLS)
+        self.assertEqual(session.text, "哦")
+        self.assertEqual(session.facts.composition.preedit, "")
+
+    def test_digit_keys_insert_digits_on_digits_layer(self) -> None:
+        session = build()
+        tap(session, "fn:digits")
+        for digit in "5109":
+            session.dispatch(Key(digit))
+        self.assertEqual(session.text, "5109")
+
+    def test_digit_keys_are_inert_outside_their_layers(self) -> None:
+        session = build()
+        for key in ("2", "0", "1"):
+            session.dispatch(Key(key))
+        self.assertEqual(session.text, "")
+        self.assertEqual(session.facts.composition.preedit, "")
+        tap(session, "fn:symbols")
+        session.dispatch(Key("2"))
+        self.assertEqual(session.text, "")
+        self.assertEqual(session.state.layer, Layer.SYMBOLS)
+        # On the nine-key layout the shortcuts still belong to the bubble they
+        # name, never to the symbol layer's space/symbols functions.
+        tap(session, "fn:keypad")
+        session.dispatch(Key("0"))
+        session.dispatch(Key("1"))
+        session.dispatch(Key("2"))
+        self.assertEqual(session.text, "")
+        self.assertEqual(session.facts.composition.preedit, "")
+        self.assertEqual(session.state.layer, Layer.SYMBOLS)
+
+    def test_t9_digit_keys_are_ignored_on_full_page(self) -> None:
+        after = {"哦": tuple(f"联想{i}" for i in range(30))}
+        session = build(words={"6": ("哦",)}, after=after)
+        tap(session, "fn:keypad")
+        session.dispatch(Key("6"))
+        tap(session, "cand:0")
+        for _ in range(2):
+            tap(session, "fn:expand")
+        tap(session, "fn:fullpage")
+        self.assertIsInstance(session.state.view, FullPage)
+        self.assertIsNone(session.projection.find("letter:2"))
+        session.dispatch(Key("2"))
+        self.assertEqual(session.text, "哦")
+        self.assertEqual(session.facts.composition.preedit, "")
 
 
 class PredictionContextTest(unittest.TestCase):

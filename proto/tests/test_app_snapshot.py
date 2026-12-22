@@ -78,6 +78,19 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(data["keypad"], "t9")
         self.assertEqual(data["reveal"], 10)
 
+    def test_snapshot_marks_the_t9_digit_shortcuts(self) -> None:
+        session = build()
+        before = {cell["id"]: cell for cell in snapshot(session)["cells"]}
+        self.assertEqual(before["fn:space"]["hint"], "")
+        self.assertEqual(before["fn:symbols"]["hint"], "")
+
+        session.dispatch(Click("fn:keypad"))
+        cells = {cell["id"]: cell for cell in snapshot(session)["cells"]}
+        self.assertEqual(cells["fn:space"]["hint"], "0")
+        self.assertEqual(cells["fn:symbols"]["hint"], "1")
+        for digit in "23456789":
+            self.assertEqual(cells[f"letter:{digit}"]["hint"], digit)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

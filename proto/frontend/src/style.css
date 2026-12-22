@@ -326,6 +326,25 @@ body {
   display: none;
 }
 
+.cell .sub.shortcut {
+  position: absolute;
+  top: clamp(4px, 0.45vw, 8px);
+  right: clamp(4px, 0.45vw, 8px);
+  min-width: clamp(15px, 1.15vw, 20px);
+  min-height: 0;
+  padding: 1px 4px;
+  border-radius: 6px;
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  background: rgba(8, 15, 30, 0.74);
+  color: #bae6fd;
+  font-size: clamp(10px, 0.72vw, 13px);
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0;
+  text-align: center;
+  z-index: 1;
+}
+
 .label.wrap {
   white-space: normal;
   word-break: break-all;
@@ -438,9 +457,16 @@ body {
 
 .hint {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   letter-spacing: 0.06em;
+}
+
+.key-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 kbd {

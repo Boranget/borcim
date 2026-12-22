@@ -22,6 +22,7 @@ from .reduce import (
     reduce,
 )
 from .state import FullPage, Keypad, Layer, Mode, Ring, State
+from .shortcuts import digit_target
 from .text import TextBuffer, at_sentence_start, recordable
 
 __all__ = [
@@ -57,6 +58,7 @@ __all__ = [
     "TextBuffer",
     "at_sentence_start",
     "default_config",
+    "digit_target",
     "layout",
     "project",
     "recordable",

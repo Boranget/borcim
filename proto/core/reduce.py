@@ -21,8 +21,11 @@ from .config import Config
 from .facts import Facts, Suggestion
 from .grid import DIGIT_FOCUS, DIRECTIONS, neighbour
 from .layout import Projection
+from .shortcuts import digit_target
 from .state import FullPage, Keypad, Layer, Mode, Ring, State, View
 from .text import TERMINATORS, TextBuffer
+
+_DIGIT_KEYS = frozenset("0123456789")
 
 
 @dataclass(frozen=True)
@@ -132,6 +135,15 @@ def reduce(
     command: Command,
     config: Config,
 ) -> Plan:
+    # A physical digit key is only an alias for the projected bubble it names.
+    # Reusing Click keeps focus, anchor reset and effect ordering identical to
+    # Enter on that bubble; when the target is not projected the key is inert.
+    if isinstance(command, Key) and command.name in _DIGIT_KEYS:
+        target = digit_target(state, projection, command.name)
+        if target is None:
+            return Plan(state)
+        return reduce(state, facts, projection, Click(target), config)
+
     plan = _reduce(state, facts, projection, command, config)
     if isinstance(command, Key) and command.name in DIRECTIONS:
         # Walking the grid must not reflow it.  The anchor introduced by the
