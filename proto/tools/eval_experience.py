@@ -12,6 +12,9 @@ The simulated user reads the grid and only uses five keys:
 * never uses a mouse or a debug key.
 
 Reported cost: keys (every arrow/Enter), arrows by source, dispatch latency.
+``--keypad both`` runs every sentence once on the full 26-key layout and once on
+the nine-key (T9) layout and compares keys per character, candidate selections,
+association hit rate and dispatch latency.
 """
 
 from __future__ import annotations
@@ -39,13 +42,20 @@ from adapters.scoring import PinyinScoring  # noqa: E402
 from adapters.setup_user_proto import setup_user_proto  # noqa: E402
 from adapters.suggestions import NullSuggestions, PhraseSuggestions  # noqa: E402
 from app.session import ModeServices, Session  # noqa: E402
-from core import Layer, Mode  # noqa: E402
-from core.layers import DIGIT_CELLS, PUNCTUATION_WEIGHTS, SYMBOLS  # noqa: E402
+from core import Click, Layer, Mode  # noqa: E402
+from core.actions import ActionKind  # noqa: E402
+from core.layers import DIGIT_CELLS, PUNCTUATION_WEIGHTS, SYMBOLS, T9_GROUPS  # noqa: E402
+from core.state import Keypad  # noqa: E402
 
 import eval_sentences as ev  # noqa: E402
 
 CORPUS = Path(__file__).resolve().parent / "corpus" / "experience.tsv"
 ASCII_WORD = re.compile(r"[A-Za-z]+")
+T9_DIGIT = {letter: digit for digit, letters in T9_GROUPS for letter in letters}
+
+
+def t9_code(text: str) -> str:
+    return "".join(T9_DIGIT[ch] for ch in text.lower() if ch in T9_DIGIT)
 
 
 class TimedDriver(ev.Driver):
@@ -55,6 +65,11 @@ class TimedDriver(ev.Driver):
         super().__init__(session)
         self.latencies: list[float] = []
         self.other_arrows = 0
+        self.candidates_selected = 0
+        self.completions_accepted = 0
+        self.associations_accepted = 0
+        self.association_offers = 0
+        self.association_hits = 0
 
     def press(self, key: str) -> None:
         started = time.perf_counter()
@@ -77,6 +92,29 @@ class TimedDriver(ev.Driver):
         return True
 
 
+def observe_associations(driver: TimedDriver, target: str) -> None:
+    """Count whether the associations offered after a commit match the next text."""
+    session = driver.session
+    remaining = target[len(session.text):] if target.startswith(session.text) else ""
+    next_text = remaining.lstrip(" ")
+    if not next_text:
+        return
+    offered = [
+        action
+        for action in session.projection.cells
+        if action.kind is ActionKind.ASSOCIATION
+    ]
+    if not offered:
+        return
+    driver.association_offers += 1
+    if any(
+        next_text.startswith(ev.value_of(session, action))
+        for action in offered
+        if ev.value_of(session, action)
+    ):
+        driver.association_hits += 1
+
+
 def type_content(
     driver: TimedDriver, target: str, verbose: bool = False
 ) -> tuple[bool, list[str]]:
@@ -91,6 +129,10 @@ def type_content(
 
         if progress := ev.accept_suggestion(driver, target):
             kind, text, source = progress
+            if kind == "association":
+                driver.associations_accepted += 1
+            elif kind == "completion":
+                driver.completions_accepted += 1
             notes.append(f"{source} +{text}")
             if verbose:
                 print(f"    {kind} +{text!r} ({source}) -> {session.text!r}")
@@ -103,23 +145,41 @@ def type_content(
                 driver.go_tracked("fn:mode", "other")
             if session.state.layer is not Layer.LETTERS:
                 driver.go_tracked("fn:letters", "other")
-            for letter in word:
-                upper = letter.isupper()
-                if session.state.shift != upper:
-                    if not driver.go_tracked("fn:shift", "other"):
-                        notes.append("shift key missing")
+            if session.state.keypad is Keypad.T9:
+                code = t9_code(word)
+                for letter, digit in zip(word, code):
+                    if session.state.shift != letter.isupper():
+                        if not driver.go_tracked("fn:shift", "other"):
+                            notes.append("shift key missing")
+                            return False, notes
+                    if not driver.go_tracked(f"letter:{digit}", "letter"):
+                        notes.append(f"nine-key {digit!r} for {letter!r} missing")
                         return False, notes
-                if not driver.go_tracked(f"letter:{letter.lower()}", "letter"):
-                    notes.append(f"letter key {letter!r} missing")
+                if session.facts.composition.preedit != code:
+                    notes.append(
+                        f"preedit {session.facts.composition.preedit!r} != {code!r}"
+                    )
                     return False, notes
-            if session.facts.composition.preedit.lower() != word.lower():
-                notes.append(
-                    f"preedit {session.facts.composition.preedit!r} != {word!r}"
-                )
-                return False, notes
+            else:
+                for letter in word:
+                    upper = letter.isupper()
+                    if session.state.shift != upper:
+                        if not driver.go_tracked("fn:shift", "other"):
+                            notes.append("shift key missing")
+                            return False, notes
+                    if not driver.go_tracked(f"letter:{letter.lower()}", "letter"):
+                        notes.append(f"letter key {letter!r} missing")
+                        return False, notes
+                if session.facts.composition.preedit.lower() != word.lower():
+                    notes.append(
+                        f"preedit {session.facts.composition.preedit!r} != {word!r}"
+                    )
+                    return False, notes
             if ev.select_candidate(driver, word) is None:
                 notes.append(f"no candidate for {word!r}")
                 return False, notes
+            driver.candidates_selected += 1
+            observe_associations(driver, target)
             if not session.text.endswith(word):
                 notes.append(f"committed {session.text[-8:]!r} not {word!r}")
                 return False, notes
@@ -141,23 +201,31 @@ def type_content(
             if session.state.layer is not Layer.LETTERS:
                 driver.go_tracked("fn:letters", "other")
             syllable = ev.pinyin_of(char)
+            if session.state.keypad is Keypad.T9:
+                typed_keys = t9_code(syllable)
+                key_prefix = "nine-key "
+            else:
+                typed_keys = syllable
+                key_prefix = "letter "
             typed = True
-            for letter in syllable:
-                if not driver.go_tracked(f"letter:{letter}", "letter"):
-                    notes.append(f"letter {letter} missing")
+            for ch in typed_keys:
+                if not driver.go_tracked(f"letter:{ch}", "letter"):
+                    notes.append(f"{key_prefix}{ch!r} missing")
                     typed = False
                     break
             if not typed:
                 break
             if verbose:
                 print(
-                    f"    {char} <- {syllable}; "
+                    f"    {char} <- {syllable} ({typed_keys}); "
                     f"preedit={session.facts.composition.preedit!r} "
                     f"cands={[c.text for c in ev.source_of(session)[:5]]}"
                 )
             if ev.select_candidate(driver, char) is None:
                 notes.append(f"no candidate for {char} ({syllable})")
                 break
+            driver.candidates_selected += 1
+            observe_associations(driver, target)
             if not session.text.endswith(char):
                 notes.append(f"committed {session.text[-3:]!r} not {char!r}")
                 break
@@ -221,113 +289,156 @@ def percentile(values: list[float], q: float) -> float:
 
 
 def run(
-    rows: list[tuple[str, str, str]], verbose: bool = False
-) -> tuple[list[dict], dict]:
+    rows: list[tuple[str, str, str]],
+    keypads: tuple[Keypad, ...] = (Keypad.FULL,),
+    verbose: bool = False,
+) -> dict[str, tuple[list[dict], dict]]:
     setup_user_proto()
     model = PinyinLetterModel.from_dict()
     context = ContextModel.load()
     english = EnglishLexicon.from_data()
-    provider = PhraseSuggestions(
-        CompletionStore(history_path=None, load_history=False)
-    )
     bridge = RimeBridge()
-    results: list[dict] = []
+    reports: dict[str, tuple[list[dict], dict]] = {}
 
     try:
-        for target, tag, source in rows:
-            sid = bridge.create_session()
-            try:
-                session = Session(
-                    services={
-                        Mode.CHINESE: ModeServices(
-                            backend=RimeBackend(bridge, sid),
-                            scoring=PinyinScoring(model, context),
-                            provider=provider,
-                        ),
-                        Mode.ENGLISH: ModeServices(
-                            backend=EnglishBackend(english),
-                            scoring=EnglishScoring(english),
-                            provider=NullSuggestions(),
-                        ),
+        for keypad in keypads:
+            # A fresh phrase store per layout: both layouts must start from the
+            # same history and learn the same sentence sequence in the same order.
+            provider = PhraseSuggestions(
+                CompletionStore(history_path=None, load_history=False)
+            )
+            results: list[dict] = []
+            for target, tag, source in rows:
+                sid = bridge.create_session()
+                try:
+                    session = Session(
+                        services={
+                            Mode.CHINESE: ModeServices(
+                                backend=RimeBackend(bridge, sid),
+                                scoring=PinyinScoring(model, context),
+                                provider=provider,
+                            ),
+                            Mode.ENGLISH: ModeServices(
+                                backend=EnglishBackend(english),
+                                scoring=EnglishScoring(english),
+                                provider=NullSuggestions(),
+                            ),
+                        }
+                    )
+                    if keypad is Keypad.T9:
+                        session.dispatch(Click("fn:keypad"))
+                    driver = TimedDriver(session)
+                    started = time.perf_counter()
+                    ok, notes = type_content(driver, target, verbose=verbose)
+                    elapsed = (time.perf_counter() - started) * 1000.0
+                    row = {
+                        "target": target,
+                        "tag": tag,
+                        "source": source,
+                        "keypad": keypad.value,
+                        "ok": ok,
+                        "text": session.text,
+                        "chars": len(target),
+                        "keys": driver.keys,
+                        "arrows": driver.arrows,
+                        "letter_arrows": driver.letter_arrows,
+                        "candidate_arrows": driver.candidate_arrows,
+                        "suggestion_arrows": driver.completion_arrows,
+                        "other_arrows": driver.other_arrows,
+                        "candidates_selected": driver.candidates_selected,
+                        "completions_accepted": driver.completions_accepted,
+                        "associations_accepted": driver.associations_accepted,
+                        "associations_offered": driver.association_offers,
+                        "association_hits": driver.association_hits,
+                        "latency_ms": round(elapsed, 1),
+                        "dispatch_ms": [round(v, 3) for v in driver.latencies],
+                        "notes": notes,
                     }
-                )
-                driver = TimedDriver(session)
-                started = time.perf_counter()
-                ok, notes = type_content(driver, target, verbose=verbose)
-                elapsed = (time.perf_counter() - started) * 1000.0
-                row = {
-                    "target": target,
-                    "tag": tag,
-                    "source": source,
-                    "ok": ok,
-                    "text": session.text,
-                    "chars": len(target),
-                    "keys": driver.keys,
-                    "arrows": driver.arrows,
-                    "letter_arrows": driver.letter_arrows,
-                    "candidate_arrows": driver.candidate_arrows,
-                    "suggestion_arrows": driver.completion_arrows,
-                    "other_arrows": driver.other_arrows,
-                    "latency_ms": round(elapsed, 1),
-                    "dispatch_ms": [round(v, 3) for v in driver.latencies],
-                    "notes": notes,
-                }
-            finally:
-                bridge.destroy_session(sid)
-            results.append(row)
+                finally:
+                    bridge.destroy_session(sid)
+                results.append(row)
+
+            dispatches = [
+                v for row in results for v in row.pop("dispatch_ms")
+            ]
+            offered = sum(r["associations_offered"] for r in results)
+            hits = sum(r["association_hits"] for r in results)
+            chars = sum(r["chars"] for r in results)
+            keys = sum(r["keys"] for r in results)
+            summary = {
+                "keypad": keypad.value,
+                "sentences": len(results),
+                "passed": sum(1 for r in results if r["ok"]),
+                "chars": chars,
+                "keys": keys,
+                "keys_per_char": round(keys / max(1, chars), 2),
+                "arrows": sum(r["arrows"] for r in results),
+                "letter_arrows": sum(r["letter_arrows"] for r in results),
+                "candidate_arrows": sum(r["candidate_arrows"] for r in results),
+                "suggestion_arrows": sum(r["suggestion_arrows"] for r in results),
+                "other_arrows": sum(r["other_arrows"] for r in results),
+                "candidates_selected": sum(
+                    r["candidates_selected"] for r in results
+                ),
+                "completions_accepted": sum(
+                    r["completions_accepted"] for r in results
+                ),
+                "associations_accepted": sum(
+                    r["associations_accepted"] for r in results
+                ),
+                "associations_offered": offered,
+                "association_hits": hits,
+                "association_hit_rate": (
+                    round(hits / offered, 3) if offered else None
+                ),
+                "dispatch_ms": {
+                    "count": len(dispatches),
+                    "median": round(statistics.median(dispatches), 3)
+                    if dispatches
+                    else 0.0,
+                    "p95": round(percentile(dispatches, 0.95), 3),
+                    "max": round(max(dispatches), 3) if dispatches else 0.0,
+                },
+            }
+            reports[keypad.value] = (results, summary)
     finally:
         bridge.finalize()
-
-    dispatches = [
-        v for row in results for v in row.pop("dispatch_ms")
-    ]
-    summary = {
-        "sentences": len(results),
-        "passed": sum(1 for r in results if r["ok"]),
-        "chars": sum(r["chars"] for r in results),
-        "keys": sum(r["keys"] for r in results),
-        "arrows": sum(r["arrows"] for r in results),
-        "letter_arrows": sum(r["letter_arrows"] for r in results),
-        "candidate_arrows": sum(r["candidate_arrows"] for r in results),
-        "suggestion_arrows": sum(r["suggestion_arrows"] for r in results),
-        "other_arrows": sum(r["other_arrows"] for r in results),
-        "keys_per_char": round(
-            sum(r["keys"] for r in results) / max(1, sum(r["chars"] for r in results)),
-            2,
-        ),
-        "dispatch_ms": {
-            "count": len(dispatches),
-            "median": round(statistics.median(dispatches), 3) if dispatches else 0.0,
-            "p95": round(percentile(dispatches, 0.95), 3),
-            "max": round(max(dispatches), 3) if dispatches else 0.0,
-        },
-    }
-    return results, summary
+    return reports
 
 
 def print_report(results: list[dict], summary: dict) -> None:
+    print(f"=== keypad: {summary['keypad']} ===")
     header = (
         f"{'target':30s} {'ok':2s} {'keys':>4s} {'arr':>4s} "
-        f"{'let':>4s} {'cand':>4s} {'sugg':>4s} {'oth':>4s} {'ms':>6s}"
+        f"{'let':>4s} {'cand':>4s} {'sugg':>4s} {'oth':>4s} "
+        f"{'sel':>4s} {'assoc':>5s} {'ms':>6s}"
     )
     print(header)
     print("-" * len(header))
     for r in results:
+        assoc = f"{r['association_hits']}/{r['associations_offered']}"
         print(
             f"{r['target'][:30]:30s} {'Y' if r['ok'] else 'N':2s} "
             f"{r['keys']:4d} {r['arrows']:4d} {r['letter_arrows']:4d} "
             f"{r['candidate_arrows']:4d} {r['suggestion_arrows']:4d} "
-            f"{r['other_arrows']:4d} {r['latency_ms']:6.0f}"
+            f"{r['other_arrows']:4d} {r['candidates_selected']:4d} "
+            f"{assoc:>5s} {r['latency_ms']:6.0f}"
         )
         if r["notes"] and (not r["ok"] or r["notes"]):
             print(f"    notes: {'; '.join(r['notes'])}")
     print("-" * len(header))
+    rate = summary["association_hit_rate"]
+    rate_text = "n/a" if rate is None else f"{rate * 100:.1f}%"
     print(
         f"TOTAL {summary['passed']}/{summary['sentences']} ok | "
         f"{summary['chars']} chars {summary['keys']} keys "
         f"({summary['keys_per_char']} keys/char) {summary['arrows']} arrows "
         f"[letter {summary['letter_arrows']}, candidate {summary['candidate_arrows']}, "
         f"suggestion {summary['suggestion_arrows']}, other {summary['other_arrows']}] | "
+        f"{summary['candidates_selected']} candidate selections | "
+        f"association hit {summary['association_hits']}/{summary['associations_offered']} "
+        f"({rate_text}), accepted {summary['associations_accepted']}, "
+        f"completions {summary['completions_accepted']} | "
         f"dispatch ms median {summary['dispatch_ms']['median']} "
         f"p95 {summary['dispatch_ms']['p95']} max {summary['dispatch_ms']['max']}"
     )
@@ -342,11 +453,44 @@ def print_report(results: list[dict], summary: dict) -> None:
         )
 
 
+def print_comparison(reports: dict[str, tuple[list[dict], dict]]) -> None:
+    print("\n=== keypad comparison ===")
+    header = (
+        f"{'keypad':6s} {'ok':>7s} {'keys':>6s} {'keys/ch':>7s} "
+        f"{'cand sel':>8s} {'assoc hit':>11s} {'assoc acc':>9s} "
+        f"{'med ms':>7s} {'p95 ms':>7s}"
+    )
+    print(header)
+    print("-" * len(header))
+    for name, (_, summary) in reports.items():
+        rate = summary["association_hit_rate"]
+        hit = (
+            "n/a"
+            if rate is None
+            else f"{summary['association_hits']}/{summary['associations_offered']} "
+            f"({rate * 100:.1f}%)"
+        )
+        print(
+            f"{name:6s} {summary['passed']:3d}/{summary['sentences']:<3d} "
+            f"{summary['keys']:6d} {summary['keys_per_char']:7.2f} "
+            f"{summary['candidates_selected']:8d} {hit:>11s} "
+            f"{summary['associations_accepted']:9d} "
+            f"{summary['dispatch_ms']['median']:7.3f} "
+            f"{summary['dispatch_ms']['p95']:7.3f}"
+        )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--corpus", type=Path, default=CORPUS)
     parser.add_argument("--json", type=Path, default=None)
     parser.add_argument("--only", default="", help="comma separated tag prefixes")
+    parser.add_argument(
+        "--keypad",
+        choices=("full", "t9", "both"),
+        default="both",
+        help="keyboard layout(s) to drive",
+    )
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
 
@@ -354,11 +498,28 @@ def main() -> None:
     if args.only:
         wanted = tuple(part.strip() for part in args.only.split(",") if part.strip())
         rows = [row for row in rows if row[1].startswith(wanted)]
-    results, summary = run(rows, verbose=args.verbose)
-    print_report(results, summary)
+    choices = {
+        "full": (Keypad.FULL,),
+        "t9": (Keypad.T9,),
+        "both": (Keypad.FULL, Keypad.T9),
+    }[args.keypad]
+    reports = run(rows, choices, verbose=args.verbose)
+    for results, summary in reports.values():
+        print_report(results, summary)
+    if len(reports) > 1:
+        print_comparison(reports)
     if args.json:
         args.json.write_text(
-            json.dumps({"summary": summary, "results": results}, ensure_ascii=False, indent=2),
+            json.dumps(
+                {
+                    "keypads": {
+                        name: {"summary": summary, "results": results}
+                        for name, (results, summary) in reports.items()
+                    }
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
             encoding="utf-8",
         )
 

@@ -19,7 +19,7 @@ from typing import Union
 
 
 class ActionKind(str, Enum):
-    LETTER = "letter"
+    KEY = "key"
     DIGIT = "digit"
     SYMBOL = "symbol"
     CANDIDATE = "candidate"
@@ -36,8 +36,14 @@ class Rule(str, Enum):
 
 
 @dataclass(frozen=True)
-class Letter:
-    ch: str
+class KeyCode:
+    """The uninterpreted input code a key sends to the composition backend.
+
+    A full keypad sends one lowercase letter; a nine-key group sends its digit.
+    The backend, not the domain, decides what the code means.
+    """
+
+    code: str
 
 
 @dataclass(frozen=True)
@@ -62,7 +68,7 @@ class Function:
     name: str
 
 
-Payload = Union[Letter, Char, Insert, Select, Function, None]
+Payload = Union[KeyCode, Char, Insert, Select, Function, None]
 
 
 @dataclass(frozen=True)

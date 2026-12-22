@@ -50,6 +50,7 @@ class SnapshotTest(unittest.TestCase):
             set(data["counts"]), {"candidates", "predictions", "completions"}
         )
         self.assertIn(data["mode"], {"chinese", "english"})
+        self.assertEqual(data["keypad"], "full")
         self.assertFalse(data["fullpage"])
 
     def test_counts_follow_the_composition(self) -> None:
@@ -69,6 +70,13 @@ class SnapshotTest(unittest.TestCase):
         self.assertIsNotNone(event)
         data = snapshot(session, {"kind": event.kind, "text": event.text})
         self.assertEqual(data["event"], {"kind": "commit", "text": "你"})
+
+    def test_snapshot_reports_the_nine_key_layout(self) -> None:
+        session = build()
+        session.dispatch(Click("fn:keypad"))
+        data = snapshot(session)
+        self.assertEqual(data["keypad"], "t9")
+        self.assertEqual(data["reveal"], 10)
 
 
 if __name__ == "__main__":

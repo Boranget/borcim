@@ -10,6 +10,7 @@ PROTO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROTO))
 
 from adapters.pinyin_model import PinyinLetterModel  # noqa: E402
+from adapters.scoring import PinyinScoring  # noqa: E402
 
 
 class TestPinyinModel(unittest.TestCase):
@@ -56,6 +57,40 @@ class TestPinyinModel(unittest.TestCase):
         self.assertGreater(probs["n"], 0.3)
         self.assertGreater(probs["g"], 0.02)
         self.assertGreater(self.model.follows["zhe"]["g"], 0)
+
+
+class TestT9Scoring(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.model = PinyinLetterModel.from_dict()
+        cls.scoring = PinyinScoring(cls.model, None)  # type: ignore[arg-type]
+
+    def test_decode_consumes_whole_syllables_and_ignores_spaces(self) -> None:
+        self.assertEqual(self.scoring._decode_t9("94"), "yi")
+        self.assertEqual(self.scoring._decode_t9("9426"), "xian")
+        self.assertEqual(self.scoring._decode_t9("4364"), "geng")
+        self.assertEqual(
+            self.scoring._decode_t9("64426"),
+            self.scoring._decode_t9("64 426"),
+        )
+        self.assertTrue(self.scoring._decode_t9("64426").isalpha())
+
+    def test_digit_preedit_still_yields_all_letter_weights(self) -> None:
+        weights = self.scoring.letter_weights(
+            preedit="64426", before="", predictions=()
+        )
+        self.assertEqual(set(weights), set("abcdefghijklmnopqrstuvwxyz"))
+        self.assertAlmostEqual(sum(weights.values()), 0.08, places=6)
+
+    def test_digit_preedit_keeps_continuation_mass_while_partial(self) -> None:
+        partial = self.scoring.letter_weights(
+            preedit="94", before="", predictions=()
+        )
+        full = self.scoring.letter_weights(
+            preedit="64426", before="", predictions=()
+        )
+        self.assertGreater(sum(partial.values()), sum(full.values()))
+        self.assertGreater(max(partial.values()), max(full.values()))
 
 
 if __name__ == "__main__":

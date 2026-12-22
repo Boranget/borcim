@@ -51,9 +51,11 @@ class FakeBackend:
         self.last_page = True
 
     # -- port ---------------------------------------------------------
-    def press(self, key: str, ch: str = "") -> str | None:
-        if key == "letter":
-            self.preedit += ch
+    def press(
+        self, key: str, code: str = "", *, shifted: bool = False
+    ) -> str | None:
+        if key == "key":
+            self.preedit += code
             self._sync()
             return None
         if key == "backspace":

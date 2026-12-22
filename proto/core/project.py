@@ -21,7 +21,7 @@ from .actions import (
     Char,
     Function,
     Insert,
-    Letter,
+    KeyCode,
     Placement,
     Rule,
     Select,
@@ -32,14 +32,15 @@ from .facts import Facts, SuggestionSource
 from .grid import CELLS
 from .layers import KeyDef, LayerSpec
 from .layout import Projection, layout
-from .state import FullPage, Layer, Mode, Ring, State
+from .state import FullPage, Keypad, Layer, Mode, Ring, State
 
 
 def project(state: State, facts: Facts, config: Config) -> Projection:
     if isinstance(state.view, FullPage):
         return _fullpage(state, facts, config)
-    spec = config.layers[state.layer]
+    spec = config.layers[state.layer, state.keypad]
     preedit = bool(facts.composition.preedit)
+    ring_k = config.ring_k(state.keypad)
 
     functions = _functions(state, facts, spec, config, preedit)
     completions = _completions(state, facts, spec)
@@ -50,7 +51,7 @@ def project(state: State, facts: Facts, config: Config) -> Projection:
         source = [action for action in source if action.label not in labels]
 
     essential = functions + completions
-    if isinstance(state.view, Ring) and state.view.reveal == config.ring_k:
+    if isinstance(state.view, Ring) and state.view.reveal == ring_k:
         room_for_source = CELLS - len(essential) - spec.min_visible
         source = source[: max(0, room_for_source)]
     essential += source
@@ -124,6 +125,7 @@ _LABELS = {
 _HINTS = {
     "mode": "中英",
     "shift": "大小写",
+    "keypad": "键盘",
     "backspace": "退格",
     "digits": "数字",
     "letters": "字母",
@@ -151,6 +153,9 @@ def _functions(
             label = "中" if state.mode is Mode.CHINESE else "英"
         elif name == "shift":
             label = "ABC" if state.shift else "abc"
+        elif name == "keypad":
+            label = "26" if state.keypad is Keypad.T9 else "九键"
+            weight = 0.06
         elif name == "backspace":
             weight = 0.16 if preedit else 0.04
             # On the fixed layers the ring belongs to equivalent keys, but
@@ -167,13 +172,15 @@ def _functions(
                 continue
             weight = 0.02
         elif name == "collapse":
-            if not isinstance(state.view, Ring) or state.view.reveal == config.ring_k:
+            if not isinstance(state.view, Ring) or state.view.reveal == config.ring_k(state.keypad):
                 continue
             weight = 0.06
         elif name == "expand":
             if not _has_more(state, source_len, config):
                 continue
-            step = next(s for s in config.reveal_steps if s > state.reveal)
+            step = next(
+                s for s in config.reveal_steps[state.keypad] if s > state.reveal
+            )
             label = f"+{step - state.reveal} 候选"
             weight = 0.15
         elif name == "fullpage":
@@ -204,17 +211,19 @@ def _functions(
 
 
 def _has_more(state: State, source_len: int, config: Config) -> bool:
+    steps = config.reveal_steps[state.keypad]
     return (
         isinstance(state.view, Ring)
-        and state.view.reveal < config.reveal_steps[-1]
+        and state.view.reveal < steps[-1]
         and source_len > state.view.reveal
     )
 
 
 def _at_last_step(state: State, source_len: int, config: Config) -> bool:
+    steps = config.reveal_steps[state.keypad]
     return (
         isinstance(state.view, Ring)
-        and state.view.reveal == config.reveal_steps[-1]
+        and state.view.reveal == steps[-1]
         and source_len > state.view.reveal
     )
 
@@ -296,20 +305,21 @@ def _completions(state: State, facts: Facts, spec: LayerSpec) -> list[Action]:
 
 
 def _weight(key: KeyDef, facts: Facts, spec: LayerSpec) -> float:
-    if key.kind is ActionKind.LETTER:
-        return facts.letters.get(key.ch, 0.0)
-    return spec.fixed_weights.get(key.ch, 0.0)
+    if key.kind is ActionKind.KEY:
+        return sum(facts.letters.get(member, 0.0) for member in key.members)
+    return spec.fixed_weights.get(key.code, 0.0)
 
 
 def _key_action(key: KeyDef, weight: float, prefix: str) -> Action:
-    payload = Letter(key.ch) if key.kind is ActionKind.LETTER else Char(key.ch)
+    payload = KeyCode(key.code) if key.kind is ActionKind.KEY else Char(key.code)
     return Action(
-        id=f"{prefix}:{key.ch}",
+        id=f"{prefix}:{key.code}",
         kind=key.kind,
-        label=key.ch,
+        label=key.label,
         weight=weight,
         payload=payload,
         placement=Placement(cell=key.cell, home=key.home, keep=0.0),
+        hint=key.hint,
     )
 
 
@@ -325,22 +335,20 @@ def _keys(state: State, facts: Facts, spec: LayerSpec) -> list[Action]:
     out = []
     for key in spec.keys:
         action = _key_action(key, _weight(key, facts, spec), prefix)
-        if key.kind is ActionKind.LETTER and state.shift:
-            action = _relabel(action, key.ch.upper())
+        if key.kind is ActionKind.KEY and state.shift:
+            action = _relabel(action, key.label.upper())
         out.append(action)
     return out
 
 
 def _optional(state: State, spec: LayerSpec) -> list[Action]:
     return [
-        _key_action(key, spec.fixed_weights.get(key.ch, 0.0), "punct")
+        _key_action(key, spec.fixed_weights.get(key.code, 0.0), "punct")
         for key in spec.optional
     ]
 
 
 def _relabel(action: Action, label: str) -> Action:
-    from dataclasses import replace
-
     return replace(action, label=label)
 
 

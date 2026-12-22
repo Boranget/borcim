@@ -82,6 +82,10 @@ class RimeSessionTest(unittest.TestCase):
         for ch in text:
             self.tap(f"letter:{ch}")
 
+    def type_t9(self, digits: str) -> None:
+        for digit in digits:
+            self.tap(f"letter:{digit}")
+
     @property
     def preedit(self) -> str:
         return self.session.facts.composition.preedit
@@ -100,7 +104,7 @@ class RimeSessionTest(unittest.TestCase):
         self.assertEqual(self.session.state.mode, Mode.CHINESE)
         self.assertFalse(self.preedit)
         self.assertIn(self.projection.focus, range(CELLS))
-        self.assertEqual(len(self.labels(ActionKind.LETTER)), 26)
+        self.assertEqual(len(self.labels(ActionKind.KEY)), 26)
 
     def test_type_pinyin_and_commit_candidate(self) -> None:
         self.type("nihao")
@@ -120,7 +124,7 @@ class RimeSessionTest(unittest.TestCase):
 
     def test_all_letters_visible_while_composing(self) -> None:
         self.type("shi")
-        self.assertEqual(len(self.labels(ActionKind.LETTER)), 26)
+        self.assertEqual(len(self.labels(ActionKind.KEY)), 26)
         self.assertTrue(self.labels(ActionKind.CANDIDATE))
 
     def test_expansion_steps_and_full_page(self) -> None:
@@ -143,7 +147,7 @@ class RimeSessionTest(unittest.TestCase):
         )
         self.tap("fn:collapse")
         self.assertTrue(self.preedit)
-        self.assertIn(ActionKind.LETTER, self.kinds())
+        self.assertIn(ActionKind.KEY, self.kinds())
 
     def test_full_page_paging(self) -> None:
         self.type("yi")
@@ -233,6 +237,50 @@ class RimeSessionTest(unittest.TestCase):
         self.assertEqual(self.preedit, "A")
         self.session.dispatch(Key("enter"))
         self.assertEqual(self.session.text, "hi A")
+
+    def test_nine_key_chinese_shares_the_rime_session(self) -> None:
+        self.tap("fn:keypad")
+        self.assertEqual(self.session.state.keypad.value, "t9")
+        labels = self.labels(ActionKind.KEY)
+        self.assertEqual(labels, {"abc", "def", "ghi", "jkl", "mno", "pqrs", "tuv", "wxyz"})
+        self.type_t9("64426")
+        self.assertTrue(self.preedit)
+        self.assertIn("你好", self.labels(ActionKind.CANDIDATE))
+        self.session.dispatch(Key("enter"))
+        self.assertEqual(self.session.text, "你好")
+        self.assertIn(ActionKind.ASSOCIATION, self.kinds())
+
+    def test_nine_key_typing_resets_and_keeps_digits_out_of_the_text(self) -> None:
+        self.tap("fn:keypad")
+        self.type_t9("9426")
+        self.assertEqual(self.preedit, "9426")
+        self.assertIn("小", self.labels(ActionKind.CANDIDATE))
+        self.tap("fn:backspace")
+        self.assertEqual(self.preedit, "942")
+        self.assertEqual(self.session.text, "")
+        self.tap("fn:cancel")
+        self.assertEqual(self.preedit, "")
+        self.assertEqual(self.session.text, "")
+
+    def test_switching_keypad_commits_the_nine_key_preedit(self) -> None:
+        self.tap("fn:keypad")
+        self.type_t9("64426")
+        self.tap("fn:keypad")
+        self.assertEqual(self.session.state.keypad.value, "full")
+        self.assertEqual(self.session.text, "你好")
+        self.assertEqual(self.preedit, "")
+        self.assertEqual(len(self.labels(ActionKind.KEY)), 26)
+
+    def test_nine_key_english_with_real_lexicon(self) -> None:
+        self.tap("fn:keypad")
+        self.tap("fn:mode")
+        self.assertEqual(self.session.state.mode, Mode.ENGLISH)
+        self.type_t9("9434")
+        self.assertEqual(self.preedit, "9434")
+        self.assertIn("wifi", self.labels(ActionKind.CANDIDATE))
+        self.session.dispatch(Key("enter"))
+        self.assertEqual(self.session.text, "wifi")
+        self.assertIn("settings", self.labels(ActionKind.ASSOCIATION))
 
     def test_english_has_no_chinese_associations(self) -> None:
         self.type("nihao")

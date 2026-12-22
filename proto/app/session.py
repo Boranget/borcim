@@ -148,7 +148,9 @@ class Session:
     def _execute(self, effect: Effect, services: ModeServices) -> str | None:
         backend = services.backend
         if isinstance(effect, Press):
-            text = backend.press(effect.key, effect.ch)
+            text = backend.press(
+                effect.key, effect.code, shifted=effect.shifted
+            )
         elif isinstance(effect, Commit):
             text = backend.commit()
         elif isinstance(effect, Select):

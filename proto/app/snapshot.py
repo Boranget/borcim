@@ -36,6 +36,7 @@ def snapshot(session: Session, event: dict | None = None) -> dict:
         "preedit": facts.composition.preedit,
         "mode": state.mode.value,
         "layer": state.layer.value,
+        "keypad": state.keypad.value,
         "shift": state.shift,
         "reveal": state.reveal,
         "fullpage": isinstance(state.view, FullPage),

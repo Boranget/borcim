@@ -116,7 +116,9 @@ def value_of(session: Session, action) -> str:
         return source[index].text if index < len(source) else ""
     if kind is ActionKind.COMPLETION:
         return action.payload.text
-    if kind in (ActionKind.LETTER, ActionKind.DIGIT, ActionKind.SYMBOL):
+    if kind is ActionKind.KEY:
+        return action.payload.code
+    if kind in (ActionKind.DIGIT, ActionKind.SYMBOL):
         return action.payload.ch
     return ""
 

@@ -1,8 +1,9 @@
 """User input state.
 
-``State`` holds exactly what the user has chosen: the text, the mode and layer,
-the shift flag, and the view (ring or full page).  The 40 cells are *not* state
-- they are a projection, rebuilt from ``State + Facts + Config`` every time.
+``State`` holds exactly what the user has chosen: the text, the mode, layer and
+keypad, the shift flag, and the view (ring or full page).  The 40 cells are *not*
+state - they are a projection, rebuilt from ``State + Facts + Config`` every
+time.
 Two small projection-derived fields do remain: ``anchor`` (the cell the grid is
 centred on, so pure cursor moves do not reflow it) and ``placed`` (the previous
 placement, which layout stability reads).
@@ -20,11 +21,6 @@ from enum import Enum
 from .grid import HOME
 from .text import TextBuffer
 
-# The ring reveals four cells; the other steps are used by 展开.
-RING_K = 4
-REVEAL_STEPS = (4, 10, 16, 22)
-
-
 class Mode(str, Enum):
     CHINESE = "chinese"
     ENGLISH = "english"
@@ -34,6 +30,23 @@ class Layer(str, Enum):
     LETTERS = "letters"
     DIGITS = "digits"
     SYMBOLS = "symbols"
+
+
+class Keypad(str, Enum):
+    """Which keypad the letters layer uses; it never changes what a key means."""
+
+    FULL = "full"
+    T9 = "t9"
+
+
+# The ring reveals enough cells to be useful without crowding the grid.  The
+# nine-key keypad has only eight group keys, so it starts with more candidates
+# and a shorter reveal ladder that still keeps every group key on the grid.
+RING_K = {Keypad.FULL: 4, Keypad.T9: 10}
+REVEAL_STEPS = {
+    Keypad.FULL: (4, 10, 16, 22),
+    Keypad.T9: (10, 16, 20),
+}
 
 
 @dataclass(frozen=True)
@@ -62,8 +75,9 @@ class State:
     buffer: TextBuffer = field(default_factory=TextBuffer)
     mode: Mode = Mode.CHINESE
     layer: Layer = Layer.LETTERS
+    keypad: Keypad = Keypad.FULL
     shift: bool = False
-    view: View = field(default_factory=lambda: Ring(RING_K, HOME))
+    view: View = field(default_factory=lambda: Ring(RING_K[Keypad.FULL], HOME))
     # The cell the layout is centred on.  While the user walks the grid with
     # arrows the anchor stays put, so bubbles never move under the cursor; the
     # next content command re-anchors on the focus.  ``None`` means "same as

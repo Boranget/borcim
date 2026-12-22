@@ -22,9 +22,9 @@ from core.facts import (  # noqa: E402
     SuggestionSource,
 )
 from core.grid import CELLS, DIGIT_FOCUS, HOME, distance  # noqa: E402
-from core.layers import DIGIT_CELLS, LETTERS, SYMBOLS  # noqa: E402
+from core.layers import DIGIT_CELLS, LETTERS, SYMBOLS, T9_GROUPS  # noqa: E402
 from core.project import project  # noqa: E402
-from core.state import FullPage, Layer, Mode, Ring, State  # noqa: E402
+from core.state import FullPage, Keypad, Layer, Mode, Ring, State  # noqa: E402
 from core.text import TextBuffer  # noqa: E402
 
 CONFIG = default_config()
@@ -49,8 +49,8 @@ class LettersTest(unittest.TestCase):
     def test_ring_holds_all_26_letters(self) -> None:
         facts = Facts(letters=LETTER_WEIGHTS)
         projection = project(make_state(), facts, CONFIG)
-        letters = of_kind(projection, ActionKind.LETTER)
-        self.assertEqual({action.payload.ch for action in letters}, set(LETTERS))
+        letters = of_kind(projection, ActionKind.KEY)
+        self.assertEqual({action.payload.code for action in letters}, set(LETTERS))
 
     def test_ring_keeps_all_letters_even_with_candidates(self) -> None:
         facts = Facts(
@@ -58,7 +58,7 @@ class LettersTest(unittest.TestCase):
             letters={ch: 0.01 for ch in LETTERS},
         )
         projection = project(make_state(), facts, CONFIG)
-        self.assertEqual(len(of_kind(projection, ActionKind.LETTER)), 26)
+        self.assertEqual(len(of_kind(projection, ActionKind.KEY)), 26)
 
     def test_expanded_view_shows_more_candidates(self) -> None:
         facts = Facts(
@@ -76,7 +76,49 @@ class LettersTest(unittest.TestCase):
         )
         projection = project(make_state(mode=Mode.ENGLISH), facts, CONFIG)
         self.assertEqual(len(of_kind(projection, ActionKind.ASSOCIATION)), 4)
-        self.assertEqual(len(of_kind(projection, ActionKind.LETTER)), 26)
+        self.assertEqual(len(of_kind(projection, ActionKind.KEY)), 26)
+
+
+class NineKeyTest(unittest.TestCase):
+    def test_t9_projects_eight_group_keys_with_summed_member_weights(self) -> None:
+        weights = {ch: 0.01 * (i + 1) for i, ch in enumerate(LETTERS)}
+        facts = Facts(letters=weights)
+        state = make_state(keypad=Keypad.T9, view=Ring(10, HOME))
+        projection = project(state, facts, CONFIG)
+        keys = of_kind(projection, ActionKind.KEY)
+        keys = {a.payload.code: a for a in of_kind(projection, ActionKind.KEY)}
+        self.assertEqual(
+            {code: (a.label, a.hint) for code, a in keys.items()},
+            {digit: (letters, digit) for digit, letters in T9_GROUPS},
+        )
+        for digit, letters in T9_GROUPS:
+            self.assertEqual(
+                keys[digit].weight,
+                sum(weights[ch] for ch in letters),
+                msg=digit,
+            )
+        self.assertEqual({a.id for a in keys.values()}, {f"letter:{d}" for d, _ in T9_GROUPS})
+
+    def test_t9_keeps_all_group_keys_while_composing(self) -> None:
+        facts = Facts(
+            composition=Composition(preedit="64426", candidates=predictions(30)),
+            letters={ch: 0.01 for ch in LETTERS},
+        )
+        state = make_state(keypad=Keypad.T9, view=Ring(10, HOME))
+        projection = project(state, facts, CONFIG)
+        self.assertEqual(len(of_kind(projection, ActionKind.KEY)), 8)
+        self.assertEqual(len(of_kind(projection, ActionKind.CANDIDATE)), 10)
+
+    def test_shift_relabels_t9_groups_without_changing_their_code(self) -> None:
+        facts = Facts(letters=LETTER_WEIGHTS)
+        state = make_state(
+            keypad=Keypad.T9, shift=True, mode=Mode.ENGLISH, view=Ring(10, HOME)
+        )
+        keys = of_kind(project(state, facts, CONFIG), ActionKind.KEY)
+        self.assertEqual(
+            {a.payload.code: a.label for a in keys},
+            {digit: letters.upper() for digit, letters in T9_GROUPS},
+        )
 
 
 class DigitsTest(unittest.TestCase):

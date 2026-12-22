@@ -18,6 +18,7 @@ from app.session import ModeServices, Session  # noqa: E402
 from core import (  # noqa: E402
     AiResult,
     Click,
+    FullPage,
     Key,
     Mode,
     SetContext,
@@ -26,6 +27,8 @@ from core import (  # noqa: E402
 )
 from core.actions import ActionKind  # noqa: E402
 from core.grid import CELLS, neighbour  # noqa: E402
+from core.layers import T9_GROUPS  # noqa: E402
+from core.state import Keypad  # noqa: E402
 from fakes import FakeBackend, FakeProvider, FakeScoring  # noqa: E402
 
 WORDS = {
@@ -186,6 +189,14 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(session.text, "hi there")
         self.assertIn("you", labels(session, ActionKind.ASSOCIATION))
 
+    def test_snapshot_includes_the_keypad(self) -> None:
+        from app.snapshot import snapshot
+
+        session = build()
+        self.assertEqual(snapshot(session)["keypad"], "full")
+        tap(session, "fn:keypad")
+        self.assertEqual(snapshot(session)["keypad"], "t9")
+
     def test_punctuation_commits_before_inserting(self) -> None:
         session = build(suggestions=())
         type_letters(session, "nihao")
@@ -206,6 +217,65 @@ class FlowTest(unittest.TestCase):
         tap(session, "cand:0")
         tap(session, "fn:enter")
         self.assertTrue(session.text.endswith("\n"))
+
+
+class KeypadTest(unittest.TestCase):
+    def test_keypad_toggle_switches_layout_and_ring_size(self) -> None:
+        session = build()
+        self.assertEqual(session.state.keypad, Keypad.FULL)
+        self.assertEqual(session.state.reveal, 4)
+        self.assertIsNotNone(session.projection.find("letter:a"))
+
+        tap(session, "fn:keypad")
+        self.assertEqual(session.state.keypad, Keypad.T9)
+        self.assertEqual(session.state.reveal, 10)
+        self.assertIsNone(session.projection.find("letter:a"))
+        for digit, letters in T9_GROUPS:
+            cell = session.projection.find(f"letter:{digit}")
+            self.assertIsNotNone(cell, digit)
+            action = session.projection.cells[cell]
+            self.assertEqual((action.label, action.hint), (letters, digit))
+        self.assertEqual(session.projection.find("fn:keypad") is not None, True)
+
+        tap(session, "fn:keypad")
+        self.assertEqual(session.state.keypad, Keypad.FULL)
+        self.assertEqual(session.state.reveal, 4)
+        self.assertIsNotNone(session.projection.find("letter:a"))
+
+    def test_keypad_switch_commits_the_preedit_then_changes_layout(self) -> None:
+        session = build()
+        type_letters(session, "ni")
+        self.assertEqual(session.facts.composition.preedit, "ni")
+        tap(session, "fn:keypad")
+        self.assertEqual(session.text, "你")
+        self.assertEqual(session.state.keypad, Keypad.T9)
+        self.assertEqual(session.facts.composition.preedit, "")
+
+    def test_t9_group_key_sends_its_digit_code(self) -> None:
+        session = build(words={"2": ("啊",)})
+        tap(session, "fn:keypad")
+        tap(session, "letter:2")
+        self.assertEqual(session.facts.composition.preedit, "2")
+        self.assertIn("啊", labels(session, ActionKind.CANDIDATE))
+        tap(session, "letter:3")
+        self.assertEqual(session.facts.composition.preedit, "23")
+
+    def test_keypad_toggle_after_full_page_collapse(self) -> None:
+        after = {"你": tuple(f"联想{i}" for i in range(30))}
+        session = build(after=after)
+        type_letters(session, "ni")
+        tap(session, "cand:0")
+        for _ in range(3):
+            tap(session, "fn:expand")
+        tap(session, "fn:fullpage")
+        self.assertIsInstance(session.state.view, FullPage)
+        self.assertIsNone(session.projection.find("fn:keypad"))
+        tap(session, "fn:collapse")
+        self.assertNotIsInstance(session.state.view, FullPage)
+        tap(session, "fn:keypad")
+        self.assertEqual(session.state.keypad, Keypad.T9)
+        self.assertEqual(session.state.reveal, 10)
+        self.assertNotIsInstance(session.state.view, FullPage)
 
 
 class PredictionContextTest(unittest.TestCase):

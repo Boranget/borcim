@@ -19,20 +19,27 @@
    优先占焦点四邻域；其余动作按全局最优分配。
 4. **可以连续按的键留在原地。** 退格、展开按一次后停在焦点格，再按 Enter 还是
    同一个动作；按方向键就解除。
-5. **固定布局只有一个例外：数字键盘。** 记住 5 的位置比每次重新找更省，所以
-   数字和算术符号固定在电话键盘格；其余功能键只用软位置先验。
-6. **展开是为了浏览，不是为了藏键。** 环视图保证字母层 26 个字母都在；展开后
-   显示更多候选，可以暂时挤掉低权重字母，`收起` 一定回到四格环。
+5. **固定布局只有两个例外。** 数字和算术符号固定在电话键盘格；九键的 8 个字母组
+   键只用软位置先验（权重为组内字母概率之和），不占硬格子。
+6. **展开是为了浏览，不是为了藏键。** 环视图保证字母层 26 个字母（九键的 8 个
+   字母组）都在；展开后显示更多候选，可以暂时挤掉低权重键，`收起` 一定回到环。
 
 ## 现在能做什么
 
 - 五键完成全流程：移动焦点、打拼音、选候选、选联想、接受补全、切层、退格、
-  换行、中英切换。
+  换行、中英切换、切换 26 键 / 九键。
+- **九键（T9）输入，中英文共用一套框架**：字母层可切到电话键盘的 8 个字母组
+  （`abc/def/ghi/jkl/mno/pqrs/tuv/wxyz`，格子下方标数字 2–9）。按一次组键发送
+  一个不可解释的数字码，由后端解歧义：中文 `64426 → 你好`、`9426 → 小/现/效`，
+  英文 `9434 → wifi`、`4663 → good/home/gone`（结合前一词语料重排）。
+  `fn:keypad` 在 26 键与九键间切换；有 preedit 时先提交再切换并回到环视图。
+  26 键仍保留全部字母，两种布局随时可切。
 - **英文输入**：打字母时给出单词候选（`wi` → `wifi`、`hd` → `hdmi`、`ap` →
   `app`），空格或 Enter 上屏；上屏后按 TV 语料联想下一词（`turn` → `on` /
   `off`，`hello` → `there` / `everyone`），并自动处理词间空格和句首/全大写。
   常见拼写错误会纠错（`recieve` → `receive`、`teh` → `the`），纠错词与正常
-  候选在同一个 40 格网格里竞争。
+  候选在同一个 40 格网格里竞争。九键英文按单词数字码检索词库，同码词按
+  wordfreq + TV 权重和前一英文词的 bigram 排序。
 - **上下文补全**：根据光标前的整句内容推荐短语尾巴（「我想看」→「电影」），
   接受后整段插入，并记入本机历史。
 - **本地小模型补全**：停顿后 Qwen2.5-0.5B 在后台猜一个接下来的短语；结果异步
@@ -59,7 +66,7 @@ pip install onnxruntime tokenizers
 python proto/adapters/setup_user_proto.py
 
 # 2. 跑测试
-python -X utf8 -m unittest discover -s proto/tests -v
+python -X utf8 -m pytest proto/tests -q
 
 # 3. 构建前端并启动
 cd proto/frontend; npm install; npm run build; cd ../..
@@ -142,7 +149,7 @@ proto/frontend/    TypeScript 前端
 新的焦点，重新按概率排布。
 
 ```
-State  = TextBuffer + Mode + Layer + Ring | FullPage + anchor + token + placed
+State  = TextBuffer + Mode + Layer + Keypad + View + anchor + token + placed
 ```
 
 领域核心不知道 RIME、不知道文件、不启动线程。`reduce` 也不直接调后端；它只
@@ -157,10 +164,18 @@ Projection = 40 个 Action + focus + placed
 ```
 
 - `TextBuffer` 是正文的唯一真相；光标前后的切片只从这里取。
-- `State` 只保存用户选择：文本、中英、层、大小写、环/全页。40 格不是状态，每次
-  按键都重新投影。
-- `State.anchor` 是布局中心，`State.focus` 是可见光标。两者分开，方向键才能
-  「只移光标不动气泡」；普通按键把 anchor 归零，下一帧就以焦点为中心。
+- `State` 只保存用户选择：文本、中英、层、键盘布局（`Keypad.FULL` / `Keypad.T9`）、
+  大小写、环/全页。40 格不是状态，每次按键都重新投影。
+- 布局数据按 `(Layer, Keypad)` 存取；`KeyDef` 分开描述不可解释的输入码 `code`、
+  显示标签 `label`、组内成员 `members` 与提示 `hint`。26 键每个键一个字母，
+  九键每个组键一组字母；`project` 只把组成员权重相加，核心不判断码的语义。
+- `ActionKind.KEY` + `KeyCode(code)` 取代了旧的字母专用载荷；`Press("key", code,
+  shifted=...)` 把大小写意图和码分开传给后端。`fn:keypad` 是普通功能动作：
+  `reduce` 先排 `Commit()` 再切换布局并把视图重置为对应 keypad 的环。
+- `Config.reveal_steps` 和 `ring_k` 按 `Keypad` 分开校验与读取（26 键
+  4/10/16/22，九键 10/16/20）；`State.anchor` 是布局中心，`State.focus` 是可见
+  光标。两者分开，方向键才能「只移光标不动气泡」；普通按键把 anchor 归零，下一帧
+  就以焦点为中心。
 - `State.placed` 是投影派生字段。布局稳定需要上一次落点，把它留在状态里，
   `project` 才能保持纯函数。`project` 会反复套用稳定项直到落点收敛，保证用户
   看到的网格已经是自己的不动点，下一次按键不会莫名其妙地抖动。
@@ -186,8 +201,8 @@ WebSocket 只有两种消息：
 
 ```json
 {"type": "state", "cells": [...], "focus": 20, "committed": "", "cursor": 0,
- "preedit": "", "mode": "chinese", "layer": "letters", "shift": false,
- "reveal": 4, "fullpage": false,
+ "preedit": "", "mode": "chinese", "layer": "letters", "keypad": "full",
+ "shift": false, "reveal": 4, "fullpage": false,
  "counts": {"candidates": 0, "predictions": 0, "completions": 0},
  "event": null}
 ```
@@ -238,15 +253,19 @@ cost(action, cell) =
 
 | 层 | 键 | 功能键 | 合计 |
 | --- | --- | --- | --- |
-| 字母 | 26 字母 + 7 个可选标点 | 至多 11 个定义，按上下文出现 | 40 |
+| 字母（26 键） | 26 字母 + 7 个可选标点 | 至多 11 个定义，按上下文出现 | 40 |
+| 字母（九键） | 8 个字母组键（2–9）+ 7 个可选标点 | 同上 | 40 |
 | 数字 | 26 个固定键（电话键盘 + 算术） | 7 个固定功能键 | 33（余 7 格空） |
 | 符号 | 33 个符号 | 7 个固定功能键 | 40 |
 
+- 九键组键显示组标签（如 `abc`）并用 `hint` 标出电话数字；`fn:keypad` 显示
+  `九键` / `26` 和提示 `键盘`，焦点停或不抢位置都由同一套软权重决定。
 - 符号层故意做成 33 + 7 = 40，所有符号都能到达；旧版用魔数 26 导致
   `| \ < > ~ ^ \`` 被静默丢掉的问题不再存在。
 - 数字层 `fix_functions = true`，切过去焦点直接落在 5，按数字整张网格不移动。
-- 字母层 `min_visible = 26`：环视图一定保留全部字母。展开视图允许候选挤掉低
-  权重字母，`收起` 恢复。
+- 字母层 26 键 `min_visible = 26`、九键 `min_visible = 8`：环视图一定保留全部
+  字母/组键。展开视图允许候选挤掉低权重键，`收起` 恢复。
+- 前端状态栏同时显示当前布局（`26键` / `九键`），只做展示，不参与核心决策。
 
 ## RIME 与数据
 
@@ -276,20 +295,40 @@ cost(action, cell) =
 
 英文没有走 RIME，而是复用同一套核心和端口：
 
-- 打字时 `Press("letter", ch)` 交给 `EnglishBackend` 形成 preedit，候选来自前缀
+- 打字时 `Press("key", ch, shifted=...)` 交给 `EnglishBackend` 形成 preedit，候选来自前缀
   匹配 + 一级 Damerau-Levenshtein 纠错（含相邻字母对调）+ 未收录时保留原样输入；
   精确输入词带一个小加成，所以 `hi` / `tv` 能压过更长的前缀词，而 TV 高频词
-  `wifi` / `hdmi` / `app` 仍能在短前缀时排第一。
+  `wifi` / `hdmi` / `app` 仍能在短前缀时排第一。九键时后端看到的是数字
+  preedit（如 `9434`），按词库的 T9 数字码索引给出同码候选（`wifi`），按
+  wordfreq + TV 权重 + 前一英文词 bigram 排序；无候选时提交丢弃 preedit。
 - 没有 preedit 时，`EnglishBackend` 根据光标前最后一个英文单词给出下一词联想；
   联想就是普通的 `Composition.predictions`，经 `project` 变成 `ASSOCIATION`
   气泡，和中文联想共享同一套 40 格布局。句首或句末标点后的联想首字母自动大写。
-- 空格键在 preedit 非空时提交单词并补一个空格；Enter / 点击候选提交单词；切层或
-  切模式也会把 preedit 交给英文后端提交。提交时 `EnglishBackend` 自动在英文单词
-  和英文标点后加空格，在中文、空白或光标位于行首时不加空格。
+- 空格键在 preedit 非空时提交单词并补一个空格；Enter / 点击候选提交单词；切层、
+  切模式或切键盘布局也会把 preedit 交给当前后端提交。提交时 `EnglishBackend`
+  自动在英文单词和英文标点后加空格，在中文、空白或光标位于行首时不加空格。
 - 字母概率：有 preedit 时用词库前缀的下一字母分布（词尾概率压低头字母权重）；
-  空闲时用词库首字母分布，并按下一词联想的首字母加权。
+  数字 preedit 用 `t9_next_letters` 的近似下一字母分布；空闲时用词库首字母分布，
+  并按下一词联想的首字母加权。
 - 大小写：Shift 只改变字母的输入大小写，不会把中文输入变成大写；全大写输入保留
-  全大写，首字母大写对候选和纠错结果同步生效。
+  全大写，首字母大写对候选和纠错结果同步生效。九键下 `Press` 带 `shifted`
+  时，后端为对应字母位记录大小写意图。
+
+### 中文九键
+
+中文九键不另开 RIME session：`proto/config/luna_pinyin_simp.custom.yaml` 在
+`speller/alphabet` 追加 `9876543210`，并在 `speller/algebra` 完整重述 stock
+规则后追加九键派生规则（`derive/[abc]/2/` … `derive/[wxyz]/9/`）。同一个
+`RimeBackend` / `ModeServices` 同时接受 26 键字母和九键数字，`press("key", code)`
+把字母或数字 keysym 直接交给 RIME：
+
+- 26 键与九键共享同一个 RIME session，切布局不需要重建会话；
+- 中文九键候选由 RIME 按数字码解歧义（`64426 → 你好`），联想、预编辑格式
+  （`64 426`）、退格、取消和翻页都复用同一条 RIME 路径；
+- `PinyinScoring` 为九键数字 preedit 做确定性的近似音节解码（`64 426 → migao`
+  一类字符串）后查询字母转移模型，只用于字母组键的软位置权重，不改变候选；
+- 词库条目本身也通过 RIME 的数字派生规则自动获得数字码（如
+  `哔哩哔哩 → 24542454`），不需要单独维护九键词表。
 
 RIME 要点：
 
@@ -320,7 +359,7 @@ RIME 要点：
 proto/core/
   grid.py       8×5 几何、方向、环、距离
   text.py       TextBuffer + 唯一的句子边界定义
-  state.py      Mode / Layer / Ring / FullPage / State
+  state.py      Mode / Keypad / Layer / Ring / FullPage / State
   actions.py    Action / 动作载荷 / Placement / Rule
   layers.py     三层数据 + 启动校验 + 标点/数字权重
   config.py     布局权重、展开步数、每层补全数量
@@ -362,11 +401,17 @@ models/                            本地 ONNX 模型（git 忽略）
   否则逐字母打拼音；统计五键成本（`--baseline` 关掉短语补全）。
 - `proto/tools/eval_experience.py`：在混合语料
   `proto/tools/corpus/experience.tsv` 上模拟真实五键体验，统计通过率、每字按键、
-  字母/候选/联想/功能方向键分布及每次 dispatch 延迟。语料含 54 条自拟 TV 遥控、
-  聊天、专名、数字标点、中英混合和纯英文句子，以及
+  字母/候选/联想/功能方向键分布、候选选择/补全/联想接受次数、联想命中率
+  （提交后若出现联想气泡且标签能接上目标余文记命中）及每次 dispatch 延迟。
+  语料含 54 条自拟 TV 遥控、聊天、专名、数字标点、中英混合和纯英文句子，以及
   `metasequoiaime/chinese-ime-lm` 的 60 句公开评测集；`--only tv:,chat:,en:` 可按
-  标签筛选，`--json` 输出明细。目前全部 114 句通过（60/60 外部集 + 54/54 自拟集），
-  约 7.5 键/字（含方向键与 Enter），进程内 dispatch 中位约 9 ms、p95 约 26 ms。
+  标签筛选，`--keypad full|t9|both` 选择 26 键或九键驱动（`both` 默认，两个布局
+  各用独立的短语库从相同历史起跑，并打印对比表），`--json` 输出按布局分组的
+  明细。当前 114/114 全通过：26 键 6470 键（7.45 键/字）、九键 7044 键
+  （8.11 键/字，含方向键与 Enter）；九键每条按一次 `fn:keypad` 切换，中英文
+  数字码由各自后端解歧义。26 键 / 九键对照：候选选择 692 / 645 次，联想命中
+  55/421（13.1%）/ 91/387（23.5%），接受联想 60 / 100 次（九键默认环 10 格会
+  露出更多联想气泡），进程内 dispatch 延迟中位 9.8 / 7.3 ms、p95 25.4 / 21.8 ms。
 - `proto/tools/build_english.py`：从 `wordfreq` 和英文短语语料重建
   `proto/data/english.json.gz`。
 - `proto/tools/eval_first_letters.py`：每个词首字母排第几、要几次方向键。
@@ -392,6 +437,7 @@ models/                            本地 ONNX 模型（git 忽略）
 - [x] M4.7 固定数字键盘 + 符号软先验 + 布局评测
 - [x] M4.8 纯领域核心 + 端口/适配器重写
 - [x] M4.9 英文单词候选、拼写纠错、下一词联想与 TV 英文词库
+- [x] M4.10 九键（T9）中英文输入 + 26 键/九键切换 + 对比评测
 - [ ] M5 Android TV 10-foot UI + 真遥控器按键映射
 - [ ] M6 个性化：按用户历史调整字母 / 候选 / 联想概率
 
@@ -408,6 +454,8 @@ models/                            本地 ONNX 模型（git 忽略）
 5. **可访问性与稳定性。** 遥控器长按、连续方向键、断线重连、低端盒子的帧率。
 6. **英文体验深化。** 扩大 TV/影视/设备语料改进下一词联想，按用户输入学习词频，
    并增加更多常见拼写错误与专有名词。
+7. **九键体验深化。** 词级九键解码（当前 `PinyinScoring` 只是近似音节贪心解码，
+   仅决定组键软位置）、长句数字码的候选分页优化与九键专用语文模型先验。
 
 ## 已知限制
 

@@ -13,12 +13,17 @@ from core.facts import Candidate, Composition, Suggestion
 
 
 class CompositionBackend(Protocol):
-    """A stateful Chinese composition (the domain types English directly)."""
+    """A stateful composition backend: RIME, the English lexicon, or a fake."""
 
-    def press(self, key: str, ch: str = "") -> str | None:
-        """Type a letter (``key="letter"``), backspace, or space.
+    def press(
+        self, key: str, code: str = "", *, shifted: bool = False
+    ) -> str | None:
+        """Press ``key="key"`` with an input code, backspace, or space.
 
-        Returns text that the backend committed as a side effect, if any.
+        ``code`` is deliberately uninterpreted: a letter for a full keyboard or
+        a digit for a nine-key group.  ``shifted`` carries uppercase intent
+        separately because a digit has no case.  Returns text that the backend
+        committed as a side effect, if any.
         """
 
     def commit(self) -> str | None:

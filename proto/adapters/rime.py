@@ -45,9 +45,13 @@ class RimeBackend:
         # Set by a backspace press; consumed by the next composition() call.
         self._refresh_pending = False
 
-    def press(self, key: str, ch: str = "") -> str | None:
-        if key == "letter":
-            self.bridge.process_key(self.sid, ord(ch.lower()))
+    def press(
+        self, key: str, code: str = "", *, shifted: bool = False
+    ) -> str | None:
+        if key == "key":
+            # Chinese pinyin is case-insensitive, and RIME's schema accepts
+            # both pinyin letters and derived nine-key digits directly.
+            self.bridge.process_key(self.sid, ord(code.lower()))
         elif key == "backspace":
             self.bridge.process_key(self.sid, XK_BackSpace)
             self._refresh_pending = True

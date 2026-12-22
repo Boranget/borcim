@@ -21,7 +21,7 @@ from .config import Config
 from .facts import Facts, Suggestion
 from .grid import DIGIT_FOCUS, DIRECTIONS, neighbour
 from .layout import Projection
-from .state import FullPage, Layer, Mode, Ring, State, View
+from .state import FullPage, Keypad, Layer, Mode, Ring, State, View
 from .text import TERMINATORS, TextBuffer
 
 
@@ -61,10 +61,12 @@ Command = Union[Key, Click, SetContext, AiResult]
 
 @dataclass(frozen=True)
 class Press:
-    """Send a key to the composition backend (a letter, backspace, space)."""
+    """Send a key to the composition backend: an input code, backspace or space."""
 
     key: str
-    ch: str = ""
+    code: str = ""
+    # Uppercase intent is separate from the code: a nine-key digit has no case.
+    shifted: bool = False
 
 
 @dataclass(frozen=True)
@@ -154,7 +156,7 @@ def _reduce(
         freshest = replace(
             state,
             buffer=TextBuffer.at(command.text, command.cursor),
-            view=Ring(config.ring_k, state.focus),
+            view=Ring(config.ring_k(state.keypad), state.focus),
         )
         # The external text is the truth now; a live pre-edit belongs to the
         # old context and must not leak into the next projection.
@@ -205,11 +207,10 @@ def activate(state: State, facts: Facts, action: Action, config: Config) -> Plan
         text = action.payload.text
         return Plan(replace(state, view=ring), (Insert(text), Learn()), Event("complete", text))
 
-    if kind is ActionKind.LETTER:
-        ch = action.payload.ch
-        if state.mode is Mode.ENGLISH and state.shift:
-            ch = ch.upper()
-        return Plan(replace(state, view=ring), (Press("letter", ch),))
+    if kind is ActionKind.KEY:
+        code = action.payload.code
+        shifted = state.shift and state.mode is Mode.ENGLISH
+        return Plan(replace(state, view=ring), (Press("key", code, shifted),))
 
     if kind in (ActionKind.DIGIT, ActionKind.SYMBOL):
         ch = action.payload.ch
@@ -238,6 +239,18 @@ def _function(state: State, facts: Facts, name: str, config: Config) -> Plan:
 
     if name == "shift":
         return Plan(replace(state, shift=not state.shift, view=_collapse(state, config)))
+
+    if name == "keypad":
+        keypad = Keypad.T9 if state.keypad is Keypad.FULL else Keypad.FULL
+        effects = (Commit(),) if preedit else ()
+        return Plan(
+            replace(
+                state,
+                keypad=keypad,
+                view=Ring(config.ring_k(keypad), ring.focus),
+            ),
+            effects,
+        )
 
     if name == "backspace":
         current = _current(state)
@@ -270,13 +283,22 @@ def _function(state: State, facts: Facts, name: str, config: Config) -> Plan:
         layer = Layer(name)
         effects = (Commit(),) if preedit else ()
         focus = DIGIT_FOCUS if layer is Layer.DIGITS else ring.focus
-        return Plan(replace(state, layer=layer, view=Ring(config.ring_k, focus)), effects)
+        return Plan(
+            replace(
+                state,
+                layer=layer,
+                view=Ring(config.ring_k(state.keypad), focus),
+            ),
+            effects,
+        )
 
     if name == "cancel":
         return Plan(replace(state, view=ring), (Cancel(),))
 
     if name == "expand":
-        step = next(s for s in config.reveal_steps if s > state.reveal)
+        step = next(
+            s for s in config.reveal_steps[state.keypad] if s > state.reveal
+        )
         return Plan(replace(state, view=Ring(step, state.focus, "fn:expand")))
 
     if name == "fullpage":
@@ -292,7 +314,7 @@ def _function(state: State, facts: Facts, name: str, config: Config) -> Plan:
     if name == "collapse":
         if isinstance(state.view, FullPage):
             return Plan(replace(state, view=state.view.previous))
-        return Plan(replace(state, view=Ring(config.ring_k, state.focus)))
+        return Plan(replace(state, view=Ring(config.ring_k(state.keypad), state.focus)))
 
     if name == "page_next":
         view = state.view
@@ -328,7 +350,7 @@ def _current(state: State) -> Ring:
 
 def _collapse(state: State, config: Config) -> Ring:
     """The canonical small ring at the current focus."""
-    return Ring(config.ring_k, state.focus)
+    return Ring(config.ring_k(state.keypad), state.focus)
 
 
 def _with_focus(view: View, cell: int) -> View:

@@ -130,6 +130,12 @@ body {
   background: rgba(52, 211, 153, 0.09);
 }
 
+.chip.keypad-t9 {
+  color: #bae6fd;
+  border-color: rgba(56, 189, 248, 0.36);
+  background: rgba(56, 189, 248, 0.1);
+}
+
 /* --------------------------------------------------------------- stage */
 
 .stage {
@@ -342,10 +348,10 @@ body {
 
 /* kind tints */
 
-.kind-letter {
+.kind-key {
   --tint: rgba(96, 165, 250, 0.65);
 }
-.kind-letter .label {
+.kind-key .label {
   color: #dbeafe;
 }
 

@@ -5,7 +5,7 @@ threads.  ``Session`` (in ``app``) is the composition root that connects it to
 the outside world.
 """
 
-from .actions import Action, ActionKind, Insert, Letter, Placement, Rule, Select
+from .actions import Action, ActionKind, Insert, KeyCode, Placement, Rule, Select
 from .config import Config, ConfigError, default_config, validate
 from .facts import Candidate, Composition, Facts, Suggestion, SuggestionSource
 from .grid import CELLS
@@ -21,7 +21,7 @@ from .reduce import (
     SetContext,
     reduce,
 )
-from .state import FullPage, Layer, Mode, Ring, State
+from .state import FullPage, Keypad, Layer, Mode, Ring, State
 from .text import TextBuffer, at_sentence_start, recordable
 
 __all__ = [
@@ -40,8 +40,9 @@ __all__ = [
     "FullPage",
     "Insert",
     "Key",
+    "KeyCode",
+    "Keypad",
     "Layer",
-    "Letter",
     "Mode",
     "Placement",
     "Plan",

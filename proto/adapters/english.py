@@ -26,10 +26,14 @@ from pathlib import Path
 from typing import Mapping, Sequence
 
 from core import Candidate, Composition
+from core.layers import T9_GROUPS
 
 DATA = Path(__file__).resolve().parents[1] / "data" / "english.json.gz"
 
 LETTERS = "abcdefghijklmnopqrstuvwxyz"
+T9_DIGIT = {
+    letter: digit for digit, letters in T9_GROUPS for letter in letters
+}
 WORD_RE = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)*")
 SENTENCE_END = frozenset(".!?。！？…")
 LETTER_MASS = 0.92
@@ -44,6 +48,10 @@ EXACT_BONUS = 1.6
 CORRECTION_PENALTY = 1.5
 FIRST_LETTER_PENALTY = 0.6
 LETTER_SMOOTH = 0.03
+# Nine-key codes collide (4663 = home/good/gone), so the previous word's TV
+# bigram adds a bounded score boost on top of the lexicon frequency.
+BIGRAM_BOOST = 0.9
+BIGRAM_BOOST_MAX = 2.4
 
 
 def _one_edit(a: str, b: str) -> bool:
@@ -91,10 +99,15 @@ def last_word(before: str) -> str:
     return matches[-1].group(0).lower() if matches else ""
 
 
-def _apply_case(typed: str, word: str) -> str:
-    if len(typed) > 1 and typed.isupper():
+def _t9_code(word: str) -> str:
+    """The phone-keypad digit code of a word; apostrophes are skipped."""
+    return "".join(T9_DIGIT[ch] for ch in word.lower() if ch in T9_DIGIT)
+
+
+def _apply_case(word: str, shifts: Sequence[bool]) -> str:
+    if len(shifts) > 1 and all(shifts):
         return word.upper()
-    if typed[:1].isupper():
+    if shifts and shifts[0]:
         return word[:1].upper() + word[1:]
     return word
 
@@ -149,6 +162,16 @@ class EnglishLexicon:
             key: tuple(value) for key, value in deletes.items()
         }
         self._next_cache: dict[str, tuple[tuple[float, ...], float]] = {}
+
+        # Nine-key index: every word's digit code sorted once at startup.
+        entries = sorted(
+            (code, word)
+            for word in self._sorted
+            if (code := _t9_code(word))
+        )
+        self._t9_codes: tuple[str, ...] = tuple(code for code, _ in entries)
+        self._t9_words: tuple[str, ...] = tuple(word for _, word in entries)
+        self._t9_next_cache: dict[str, tuple[tuple[float, ...], float]] = {}
 
     # ------------------------------------------------------------------
     # loading
@@ -231,6 +254,47 @@ class EnglishLexicon:
         rows = self._bigrams.get(prev, ())
         return [word for word, _ in rows[:limit] if word in self._score]
 
+    def _t9_slice(self, code: str) -> tuple[int, int]:
+        return (
+            bisect.bisect_left(self._t9_codes, code),
+            bisect.bisect_left(self._t9_codes, code + "{"),
+        )
+
+    def t9_candidates(
+        self, code: str, previous: str = "", limit: int = MAX_CANDIDATES
+    ) -> list[tuple[str, float]]:
+        """Ranked words whose digit code starts with ``code``.
+
+        ``previous`` is the last committed word, used to give its TV bigram
+        continuations a bounded boost over equally coded words.
+        """
+        if not code or not code.isdigit():
+            return []
+        lo, hi = self._t9_slice(code)
+        if lo == hi:
+            return []
+
+        boosts: dict[str, float] = {}
+        if previous:
+            for word, count in self._bigrams.get(previous.lower(), ()):
+                boosts[word] = boosts.get(word, 0.0) + min(
+                    BIGRAM_BOOST_MAX, BIGRAM_BOOST * count
+                )
+
+        def effective(index: int) -> float:
+            word = self._t9_words[index]
+            score = self._score[word] + boosts.get(word, 0.0)
+            if self._t9_codes[index] == code:
+                score += EXACT_BONUS
+            return score
+
+        indices = range(lo, hi)
+        if hi - lo > limit:
+            chosen = heapq.nlargest(limit, indices, key=effective)
+        else:
+            chosen = sorted(indices, key=effective, reverse=True)
+        return [(self._t9_words[i], effective(i)) for i in chosen]
+
     def next_letters(self, prefix: str) -> tuple[tuple[float, ...], float]:
         """26 next-letter probabilities and the probability that the word ends."""
         key = prefix.lower()
@@ -265,37 +329,112 @@ class EnglishLexicon:
         self._next_cache[key] = result
         return result
 
+    def t9_next_letters(self, code: str) -> tuple[tuple[float, ...], float]:
+        """26 next-letter probabilities after a digit prefix, plus word-end."""
+        cached = self._t9_next_cache.get(code)
+        if cached is not None:
+            return cached
+        lo, hi = self._t9_slice(code)
+        counts = [0.0] * 26
+        longer_total = 0.0
+        exact = 0.0
+        consumed = len(code)
+        for index in range(lo, hi):
+            word = self._t9_words[index]
+            weight = self.weights[word]
+            letters = [ch for ch in word if ch in T9_DIGIT]
+            if len(letters) <= consumed:
+                exact += weight
+                continue
+            next_ch = letters[consumed]
+            counts[ord(next_ch) - 97] += weight
+            longer_total += weight
+        total = exact + longer_total
+        stop = exact / total if total > 0 else 0.0
+        if longer_total > 0:
+            smooth = LETTER_SMOOTH * longer_total
+            probs = tuple(
+                (counts[i] + smooth * self._letter_probs[i]) / (longer_total + smooth)
+                for i in range(26)
+            )
+        else:
+            probs = self._letter_probs
+        result = (probs, stop)
+        if len(self._t9_next_cache) >= 4096:
+            self._t9_next_cache.clear()
+        self._t9_next_cache[code] = result
+        return result
+
     def initial_probs(self) -> tuple[float, ...]:
         return self._initial_probs
 
 
 class EnglishBackend:
-    """Stateful English composer implementing ``CompositionBackend``."""
+    """Stateful English composer implementing ``CompositionBackend``.
+
+    Full-keyboard codes are letters and are matched as prefixes with spelling
+    correction.  Nine-key codes are digits and are matched through the
+    lexicon's digit-code index; equal codes are disambiguated by word scores
+    and the previous word's TV bigram.  Both share the same pre-edit, commit,
+    spacing, case and next-word prediction logic.
+    """
 
     def __init__(self, lexicon: EnglishLexicon, limit: int = MAX_CANDIDATES) -> None:
         self.lexicon = lexicon
         self.limit = limit
         self.preedit = ""
+        self._shifts: list[bool] = []
         self._candidates: tuple[Candidate, ...] = ()
         self._predictions: tuple[Candidate, ...] = ()
         self._before = ""
 
     # -- helpers ------------------------------------------------------
+    def _is_t9(self) -> bool:
+        return bool(self.preedit) and self.preedit[0].isdigit()
+
+    def _reset_preedit(self) -> None:
+        self.preedit = ""
+        self._shifts = []
+        self._candidates = ()
+
+    def _display_preedit(self) -> str:
+        if self._is_t9():
+            return self.preedit
+        return _apply_case(self.preedit, self._shifts)
+
     def _refresh_candidates(self) -> None:
         if not self.preedit:
             self._candidates = ()
             return
         out: list[Candidate] = []
         seen: set[str] = set()
+        if self._is_t9():
+            previous = last_word(self._before)
+            ranked = self.lexicon.t9_candidates(
+                self.preedit, previous, self.limit
+            )
+            for word, _ in ranked:
+                display = _apply_case(word, self._shifts)
+                if display in seen:
+                    continue
+                seen.add(display)
+                out.append(Candidate(display))
+            # A digit code that matches nothing must not leak digits into the
+            # text; leave the list empty and let commit discard it.
+            self._candidates = tuple(out)
+            return
+
         for word, _ in self.lexicon.candidates(self.preedit, self.limit):
-            display = _apply_case(self.preedit, word)
+            display = _apply_case(word, self._shifts)
             if display in seen:
                 continue
             seen.add(display)
             out.append(Candidate(display))
         lower = self.preedit.lower()
-        if lower not in self.lexicon and self.preedit not in seen and len(out) < self.limit:
-            out.append(Candidate(self.preedit))
+        if lower not in self.lexicon and len(out) < self.limit:
+            fallback = _apply_case(lower, self._shifts)
+            if fallback not in seen:
+                out.append(Candidate(fallback))
         self._candidates = tuple(out)
 
     def _join(self, word: str) -> str:
@@ -308,15 +447,20 @@ class EnglishBackend:
         return word
 
     # -- CompositionBackend -------------------------------------------
-    def press(self, key: str, ch: str = "") -> str | None:
-        if key == "letter":
-            if ch:
+    def press(
+        self, key: str, code: str = "", *, shifted: bool = False
+    ) -> str | None:
+        if key == "key":
+            for ch in code.lower():
                 self.preedit += ch
+                self._shifts.append(shifted)
+            if code:
                 self._refresh_candidates()
             return None
         if key == "backspace":
             if self.preedit:
                 self.preedit = self.preedit[:-1]
+                self._shifts.pop()
                 self._refresh_candidates()
             return None
         if key == "space":
@@ -327,9 +471,14 @@ class EnglishBackend:
     def commit(self) -> str | None:
         if not self.preedit:
             return None
-        word = self._candidates[0].text if self._candidates else self.preedit
-        self.preedit = ""
-        self._candidates = ()
+        if self._candidates:
+            word = self._candidates[0].text
+        elif self._is_t9():
+            self._reset_preedit()
+            return None
+        else:
+            word = _apply_case(self.preedit, self._shifts)
+        self._reset_preedit()
         return self._join(word)
 
     def select(self, index: int) -> str | None:
@@ -337,27 +486,28 @@ class EnglishBackend:
             if not 0 <= index < len(self._candidates):
                 return None
             word = self._candidates[index].text
-            self.preedit = ""
-            self._candidates = ()
+            self._reset_preedit()
             return self._join(word)
         if not 0 <= index < len(self._predictions):
             return None
         return self._join(self._predictions[index].text)
 
     def cancel(self) -> None:
-        self.preedit = ""
-        self._candidates = ()
+        self._reset_preedit()
 
     def page(self, direction: int) -> None:
         return None
 
     def composition(self, before: str = "") -> Composition:
-        self._before = before
+        if before != self._before:
+            self._before = before
+            if self.preedit:
+                self._refresh_candidates()
         if self.preedit:
             if not self._candidates:
                 self._refresh_candidates()
             return Composition(
-                preedit=self.preedit,
+                preedit=self._display_preedit(),
                 candidates=self._candidates,
                 page_no=0,
                 last_page=True,
@@ -385,7 +535,10 @@ class EnglishScoring:
         predictions: Sequence[Candidate],
     ) -> Mapping[str, float]:
         if preedit:
-            probs, stop = self.lexicon.next_letters(preedit)
+            if preedit.isdigit():
+                probs, stop = self.lexicon.t9_next_letters(preedit)
+            else:
+                probs, stop = self.lexicon.next_letters(preedit)
             mass = max(0.08, 1.0 - stop)
             return {ch: probs[i] * mass for i, ch in enumerate(LETTERS)}
 

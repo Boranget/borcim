@@ -1,9 +1,9 @@
 """Projection configuration, validated at startup.
 
-Every constant that shapes the grid lives here: reveal steps, layout weights,
-page capacity, per-layer weight mass and the layer data itself.  ``validate``
-runs once when the app boots; a configuration that would lose keys or overflow
-the grid raises instead of degrading silently at runtime.
+Every constant that shapes the grid lives here: reveal steps per keypad, layout
+weights, page capacity, per-layer weight mass and the layer data itself.
+``validate`` runs once when the app boots; a configuration that would lose keys
+or overflow the grid raises instead of degrading silently at runtime.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from typing import Mapping
 
 from .grid import CELLS
 from .layers import LayerSpec, LayerError, default_layers, validate_layers
-from .state import RING_K, REVEAL_STEPS, Layer
+from .state import REVEAL_STEPS, Keypad, Layer
 
 # Full page: 收起 + 下一页 + 上一页 occupy three cells.
 FULLPAGE_CHROME = 3
@@ -26,8 +26,9 @@ class ConfigError(ValueError):
 
 @dataclass(frozen=True)
 class Config:
-    ring_k: int = RING_K
-    reveal_steps: tuple[int, ...] = REVEAL_STEPS
+    reveal_steps: Mapping[Keypad, tuple[int, ...]] = field(
+        default_factory=lambda: dict(REVEAL_STEPS)
+    )
     completion_k: int = 3
     fullpage_candidates: int = FULLPAGE_CANDIDATES
     w_prox: float = 1.0
@@ -40,7 +41,12 @@ class Config:
             Layer.SYMBOLS: 0.50,
         }
     )
-    layers: Mapping[Layer, LayerSpec] = field(default_factory=default_layers)
+    layers: Mapping[tuple[Layer, Keypad], LayerSpec] = field(
+        default_factory=default_layers
+    )
+
+    def ring_k(self, keypad: Keypad) -> int:
+        return self.reveal_steps[keypad][0]
 
 
 def default_config() -> Config:
@@ -48,13 +54,15 @@ def default_config() -> Config:
 
 
 def validate(config: Config) -> None:
-    steps = config.reveal_steps
-    if not steps or steps[0] != config.ring_k:
-        raise ConfigError("reveal_steps must start at ring_k")
-    if list(steps) != sorted(set(steps)):
-        raise ConfigError("reveal_steps must be strictly increasing")
-    if steps[-1] > CELLS:
-        raise ConfigError("reveal_steps may not exceed the grid")
+    if set(config.reveal_steps) != set(Keypad):
+        raise ConfigError("reveal_steps must cover every keypad")
+    for keypad, steps in config.reveal_steps.items():
+        if not steps or steps[0] < 1:
+            raise ConfigError(f"{keypad.value}: reveal_steps must start above zero")
+        if list(steps) != sorted(set(steps)):
+            raise ConfigError(f"{keypad.value}: reveal_steps must be strictly increasing")
+        if steps[-1] > CELLS:
+            raise ConfigError(f"{keypad.value}: reveal_steps may not exceed the grid")
     if config.completion_k < 0:
         raise ConfigError("completion_k must be non-negative")
     if config.fullpage_candidates + FULLPAGE_CHROME > CELLS:
@@ -62,7 +70,7 @@ def validate(config: Config) -> None:
     if config.fullpage_candidates < 0:
         raise ConfigError("fullpage_candidates must be non-negative")
 
-    for layer, spec in config.layers.items():
+    for (layer, _keypad), spec in config.layers.items():
         if spec.sources and config.source_mass.get(layer, 0.0) <= 0:
             raise ConfigError(f"{layer.value}: source layer needs positive source_mass")
 

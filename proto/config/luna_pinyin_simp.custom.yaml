@@ -32,3 +32,31 @@ patch:
   "translator/contextual_suggestions": true
   "translator/max_homophones": 7
   "translator/max_homographs": 7
+
+  # Nine-key input codes.  Both letter and digit spellings are accepted by
+  # the same schema, so 26-key and 9-key share one RIME session.
+  "speller/alphabet": zyxwvutsrqponmlkjihgfedcba9876543210
+  # RIME patches replace a list as a whole, so this restates the stock
+  # luna_pinyin algebra (abbreviation and spelling/key corrections) and appends
+  # the nine-key derivations.  digits 2-9 are accepted alongside pinyin.
+  "speller/algebra":
+    - abbrev/^([a-z]).+$/$1/
+    - abbrev/^([zcs]h).+$/$1/
+    - derive/^([nl])ve$/$1ue/correction
+    - derive/^([jqxy])u/$1v/correction
+    - derive/un$/uen/correction
+    - derive/ui$/uei/correction
+    - derive/iu$/iou/correction
+    - derive/([aeiou])ng$/$1gn/correction
+    - derive/([dtngkhrzcs])o(u|ng)$/$1o/correction
+    - derive/ong$/on/correction
+    - derive/ao$/oa/correction
+    - derive/([iu])a(o|ng?)$/a$1$2/correction
+    - derive/[abc]/2/
+    - derive/[def]/3/
+    - derive/[ghi]/4/
+    - derive/[jkl]/5/
+    - derive/[mno]/6/
+    - derive/[pqrs]/7/
+    - derive/[tuv]/8/
+    - derive/[wxyz]/9/

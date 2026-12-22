@@ -1,7 +1,7 @@
 import "./style.css";
 
 type Kind =
-  | "letter"
+  | "key"
   | "digit"
   | "symbol"
   | "candidate"
@@ -29,6 +29,7 @@ interface Snapshot {
   preedit: string;
   mode: "chinese" | "english";
   layer: "letters" | "digits" | "symbols";
+  keypad: "full" | "t9";
   shift: boolean;
   reveal: number;
   fullpage: boolean;
@@ -143,7 +144,7 @@ for (let i = 0; i < 40; i++) {
 // be clipped at either end. Font size is estimated from the glyph mix, then
 // corrected once by measuring the real rendered width.
 const FONT_CAP: Record<string, number> = {
-  letter: 34,
+  key: 34,
   digit: 32,
   symbol: 28,
   function: 23,
@@ -273,6 +274,11 @@ function render(state: Snapshot) {
 
   const modeLabel = state.mode === "chinese" ? "中文" : "英文";
   const layerLabel = state.layer === "letters" ? "字母" : state.layer === "digits" ? "数字" : "符号";
+  const keypadLabel = state.keypad === "t9" ? "九键" : "26键";
+  const keypadChip =
+    state.layer === "letters"
+      ? `<span class="chip keypad-${state.keypad}">${keypadLabel}</span>`
+      : "";
   const counts = state.preedit
     ? `候选 ${state.counts.candidates}`
     : state.counts.predictions
@@ -282,6 +288,7 @@ function render(state: Snapshot) {
   const statusHtml = `
     <span class="chip mode-${state.mode}">${modeLabel}</span>
     <span class="chip">${layerLabel}</span>
+    ${keypadChip}
     ${state.shift ? `<span class="chip">ABC</span>` : ""}
     ${counts ? `<span class="chip accent">${counts}</span>` : ""}
     ${completions ? `<span class="chip complete">${completions}</span>` : ""}
