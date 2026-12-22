@@ -230,7 +230,7 @@ def _source(
     spec: LayerSpec,
     config: Config,
 ) -> list[Action]:
-    if not spec.sources or state.mode is not Mode.CHINESE:
+    if not spec.sources:
         return []
     composition = facts.composition
     items = composition.source
@@ -267,11 +267,7 @@ def _source(
 
 
 def _completions(state: State, facts: Facts, spec: LayerSpec) -> list[Action]:
-    if (
-        not spec.sources
-        or state.mode is not Mode.CHINESE
-        or facts.composition.preedit
-    ):
+    if not spec.sources or facts.composition.preedit:
         return []
     out: list[Action] = []
     for i, suggestion in enumerate(facts.suggestions):

@@ -24,15 +24,16 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "proto"))
 
 from adapters.context_model import ContextModel  # noqa: E402
+from adapters.english import EnglishBackend, EnglishLexicon, EnglishScoring  # noqa: E402
 from adapters.phrase_store import CompletionStore  # noqa: E402
 from adapters.pinyin_model import PinyinLetterModel  # noqa: E402
 from adapters.rime import RimeBackend  # noqa: E402
 from adapters.rime_bridge import RimeBridge  # noqa: E402
 from adapters.scoring import PinyinScoring  # noqa: E402
 from adapters.setup_user_proto import setup_user_proto  # noqa: E402
-from adapters.suggestions import PhraseSuggestions  # noqa: E402
-from app.session import Session  # noqa: E402
-from core import Click, Key, Suggestion, SuggestionSource  # noqa: E402
+from adapters.suggestions import NullSuggestions, PhraseSuggestions  # noqa: E402
+from app.session import ModeServices, Session  # noqa: E402
+from core import Click, Key, Mode, Suggestion, SuggestionSource  # noqa: E402
 from core.actions import ActionKind  # noqa: E402
 from core.grid import neighbour  # noqa: E402
 from core.state import FullPage  # noqa: E402
@@ -47,14 +48,6 @@ SENTENCES = [
     "我明天下午去公园散步",
     "这个电影不错",
 ]
-
-
-class NoSuggestions:
-    def suggest(self, before: str, after: str):
-        return ()
-
-    def record(self, sentence: str) -> None:
-        return
 
 
 class CombinedProvider:
@@ -316,6 +309,7 @@ def run(provider, sentences: list[str], verbose: bool) -> None:
     setup_user_proto()
     model = PinyinLetterModel.from_dict()
     context = ContextModel.load()
+    english = EnglishLexicon.from_data()
     bridge = RimeBridge()
     header = (
         f"{'target':24s} {'ok':2s} {'keys':>4s} {'arrows':>6s} "
@@ -330,9 +324,18 @@ def run(provider, sentences: list[str], verbose: bool) -> None:
             sid = bridge.create_session()
             try:
                 session = Session(
-                    backend=RimeBackend(bridge, sid),
-                    scoring=PinyinScoring(model, context),
-                    provider=provider,
+                    services={
+                        Mode.CHINESE: ModeServices(
+                            backend=RimeBackend(bridge, sid),
+                            scoring=PinyinScoring(model, context),
+                            provider=provider,
+                        ),
+                        Mode.ENGLISH: ModeServices(
+                            backend=EnglishBackend(english),
+                            scoring=EnglishScoring(english),
+                            provider=NullSuggestions(),
+                        ),
+                    }
                 )
                 ok, driver, notes = type_sentence(session, sentence, verbose=verbose)
                 print(
@@ -369,7 +372,7 @@ def main() -> None:
     parser.add_argument("--llm", action="store_true", help="add the local Qwen model")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
-    provider = NoSuggestions()
+    provider = NullSuggestions()
     mode = "baseline (RIME only)"
     if not args.baseline:
         provider = PhraseSuggestions(

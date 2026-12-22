@@ -28,6 +28,11 @@
 
 - 五键完成全流程：移动焦点、打拼音、选候选、选联想、接受补全、切层、退格、
   换行、中英切换。
+- **英文输入**：打字母时给出单词候选（`wi` → `wifi`、`hd` → `hdmi`、`ap` →
+  `app`），空格或 Enter 上屏；上屏后按 TV 语料联想下一词（`turn` → `on` /
+  `off`，`hello` → `there` / `everyone`），并自动处理词间空格和句首/全大写。
+  常见拼写错误会纠错（`recieve` → `receive`、`teh` → `the`），纠错词与正常
+  候选在同一个 40 格网格里竞争。
 - **上下文补全**：根据光标前的整句内容推荐短语尾巴（「我想看」→「电影」），
   接受后整段插入，并记入本机历史。
 - **本地小模型补全**：停顿后 Qwen2.5-0.5B 在后台猜一个接下来的短语；结果异步
@@ -60,6 +65,13 @@ python -X utf8 -m unittest discover -s proto/tests -v
 cd proto/frontend; npm install; npm run build; cd ../..
 python proto/server.py
 # 打开 http://127.0.0.1:8000
+```
+
+英文词频和联想数据已随仓库提供；修改 `proto/tools/corpus/english_phrases.txt`
+或 TV 高频词权重后重新生成：
+
+```powershell
+python proto/tools/build_english.py
 ```
 
 前端开发模式：
@@ -110,13 +122,19 @@ proto/frontend/    TypeScript 前端
 
 `Session.dispatch(command)` 是唯一会改变状态的入口：
 
-1. 先递增上下文 token，使旧上下文的异步结果过期；
+1. 先记住命令开始前的文本；命令结束后只有正文真的变化才递增上下文 token，
+   使旧上下文的异步结果过期。纯方向键、展开、全页这类只改视图的命令不会
+   丢掉正在等待的补全；
 2. 调用纯函数 `reduce(state, facts, projection, command)`，得到新状态和**有序**
    的效果列表；
 3. 按顺序执行效果（提交、取消、选择候选、插入文字、删除、翻页、学习）；
-4. 从后端和补全管线重新收集 `Facts`；
+4. 从当前模式的后端和补全管线重新收集 `Facts`；
 5. 调用一次纯函数 `project(state, facts, config)` 生成 40 格，并记住落点用于
    下一次布局稳定。
+
+中英文各是一组 `ModeServices(backend, scoring, provider)`，在装配时一次注入。
+执行效果时使用**命令开始时**那一组服务，所以从中文切到英文时，旧 preedit 仍然
+由中文后端提交，不会串到英文后端；下一次收集 Facts 才切到英文服务。
 
 **方向键是唯一的例外**：它只移动光标，不重新布局。`State.anchor` 记住上一次真正
 按键时布局锚定的格子；方向键不改 anchor，所以 `project` 的输入不变、40 格原样
@@ -242,10 +260,36 @@ cost(action, cell) =
   （这个 / 这样 / 这些）权重（跨音节跟随占 35%，在逐字选候选与整词连续输入之间
   取平衡）；`zhong` 这种不能再延长的音节直接按下一音节首字母排序，`g`（中国）在前列，
   而不是被英文默认频率压到很后面。
-- `adapters/suggestions.py` 把短语库和本机历史变成 `SuggestionProvider`。
+- `adapters/suggestions.py` 把短语库和本机历史变成 `SuggestionProvider`；英文模式
+  使用返回空结果的 `NullSuggestions`，不显示中文短语/历史补全。
+- `adapters/english.py` 实现英文的 `CompositionBackend`、`ScoringModel` 和只读
+  `EnglishLexicon`；`app/bootstrap.py` 加载一份共享词库，每个会话只新建一个
+  轻量的 `EnglishBackend`。
+- `proto/tools/build_english.py` 生成 `proto/data/english.json.gz`：`wordfreq`
+  前 3 万词 + TV/设备高频词加分（`wifi` / `hdmi` / `app` / `tv` / `youtube` 等），
+  bigram 从 `proto/tools/corpus/english_phrases.txt` 的 TV/日常短语统计。
 - `adapters/ai.py` 把 Qwen 的后台结果映射回请求时的 token。
 - `proto/adapters/setup_user_proto.py` 启动时把词库展开到
   `rime/user_proto/`；`rime/user` 保持原样。
+
+### 英文输入
+
+英文没有走 RIME，而是复用同一套核心和端口：
+
+- 打字时 `Press("letter", ch)` 交给 `EnglishBackend` 形成 preedit，候选来自前缀
+  匹配 + 一级 Damerau-Levenshtein 纠错（含相邻字母对调）+ 未收录时保留原样输入；
+  精确输入词带一个小加成，所以 `hi` / `tv` 能压过更长的前缀词，而 TV 高频词
+  `wifi` / `hdmi` / `app` 仍能在短前缀时排第一。
+- 没有 preedit 时，`EnglishBackend` 根据光标前最后一个英文单词给出下一词联想；
+  联想就是普通的 `Composition.predictions`，经 `project` 变成 `ASSOCIATION`
+  气泡，和中文联想共享同一套 40 格布局。句首或句末标点后的联想首字母自动大写。
+- 空格键在 preedit 非空时提交单词并补一个空格；Enter / 点击候选提交单词；切层或
+  切模式也会把 preedit 交给英文后端提交。提交时 `EnglishBackend` 自动在英文单词
+  和英文标点后加空格，在中文、空白或光标位于行首时不加空格。
+- 字母概率：有 preedit 时用词库前缀的下一字母分布（词尾概率压低头字母权重）；
+  空闲时用词库首字母分布，并按下一词联想的首字母加权。
+- 大小写：Shift 只改变字母的输入大小写，不会把中文输入变成大写；全大写输入保留
+  全大写，首字母大写对候选和纠错结果同步生效。
 
 RIME 要点：
 
@@ -278,7 +322,7 @@ proto/core/
   text.py       TextBuffer + 唯一的句子边界定义
   state.py      Mode / Layer / Ring / FullPage / State
   actions.py    Action / 动作载荷 / Placement / Rule
-  layers.py     三层数据 + 启动校验 + 符号/数字/字母分布
+  layers.py     三层数据 + 启动校验 + 标点/数字权重
   config.py     布局权重、展开步数、每层补全数量
   layout.py     四阶段布局 + 匈牙利分配 + Projection
   project.py    State + Facts + Config -> 40 格（唯一投影生产者）
@@ -287,22 +331,26 @@ proto/ports/
   composition.py  CompositionBackend / SuggestionProvider / ScoringModel
 proto/adapters/
   rime.py / rime_bridge.py      RIME 后端与 ctypes 桥
+  english.py                    英文词库、单词候选/纠错、下一词联想、字母评分
   scoring.py / pinyin_model.py  音节前缀 + 词首字母 + 现代词转移
   context_model.py              上 1–2 字 -> 下一个字的首字母分布
   phrase_store.py / suggestions.py  短语库 + 历史 -> Suggestion
   qwen.py / ai.py               Qwen ONNX 异步补全 + token 映射
   setup_user_proto.py           安装实验 user 目录与词库
 proto/app/
-  session.py    dispatch 事务、效果执行、Facts 收集
-  bootstrap.py  RIME/模型/短语库装配 + page_size 校验
+  session.py    dispatch 事务、按模式注入的服务、效果执行、Facts 收集
+  bootstrap.py  RIME/模型/短语库/英文词库装配 + page_size 校验
   snapshot.py   线上快照
 proto/server.py FastAPI + WebSocket
 proto/frontend/ 40 格渲染、五键、WebSocket 重连
 proto/tests/    纯核心、适配器、真实 RIME 端到端
 proto/tools/    评测、语料/词库构建、截图
 proto/data/phrases.json            TV 场景短语库
+proto/data/english.json.gz         英文词频 + TV 高频词 + 下一词 bigram
 proto/data/context_model.json.gz   LCCC 首字母上下文模型（约 300 KB）
 proto/data/vocab.json.gz           搜狗细胞词库 + jieba 频次（约 3.4 MB）
+proto/tools/corpus/experience.tsv  混合中英文评测语料
+proto/tools/corpus/english_phrases.txt  英文下一词 bigram 语料
 proto/config/                      RIME *.custom.yaml
 rime/                              本地 RIME 运行时与数据（git 忽略）
 models/                            本地 ONNX 模型（git 忽略）
@@ -314,11 +362,13 @@ models/                            本地 ONNX 模型（git 忽略）
   否则逐字母打拼音；统计五键成本（`--baseline` 关掉短语补全）。
 - `proto/tools/eval_experience.py`：在混合语料
   `proto/tools/corpus/experience.tsv` 上模拟真实五键体验，统计通过率、每字按键、
-  字母/候选/联想/功能方向键分布及每次 dispatch 延迟。语料含 49 条自拟 TV 遥控、
-  聊天、专名、数字标点、中英混合句子，以及 `metasequoiaime/chinese-ime-lm`
-  的 60 句公开评测集；`--only tv:,chat:` 可按标签筛选，`--json` 输出明细。
-  目前全部 109 句通过（60/60 外部集 + 49/49 混合集），约 8.1 键/字（含方向键与
-  Enter），进程内 dispatch 中位约 8.6 ms、p95 约 22 ms。
+  字母/候选/联想/功能方向键分布及每次 dispatch 延迟。语料含 54 条自拟 TV 遥控、
+  聊天、专名、数字标点、中英混合和纯英文句子，以及
+  `metasequoiaime/chinese-ime-lm` 的 60 句公开评测集；`--only tv:,chat:,en:` 可按
+  标签筛选，`--json` 输出明细。目前全部 114 句通过（60/60 外部集 + 54/54 自拟集），
+  约 7.5 键/字（含方向键与 Enter），进程内 dispatch 中位约 9 ms、p95 约 26 ms。
+- `proto/tools/build_english.py`：从 `wordfreq` 和英文短语语料重建
+  `proto/data/english.json.gz`。
 - `proto/tools/eval_first_letters.py`：每个词首字母排第几、要几次方向键。
 - `proto/tools/eval_layout.py`：每次按键后网格 churn、动作移动、焦点位移。
 - `proto/tools/eval_llm.py`：小模型在真实停顿处的命中率/延迟。
@@ -341,6 +391,7 @@ models/                            本地 ONNX 模型（git 忽略）
 - [x] M4.6 搜狗细胞词库 + jieba 频次
 - [x] M4.7 固定数字键盘 + 符号软先验 + 布局评测
 - [x] M4.8 纯领域核心 + 端口/适配器重写
+- [x] M4.9 英文单词候选、拼写纠错、下一词联想与 TV 英文词库
 - [ ] M5 Android TV 10-foot UI + 真遥控器按键映射
 - [ ] M6 个性化：按用户历史调整字母 / 候选 / 联想概率
 
@@ -355,14 +406,14 @@ models/                            本地 ONNX 模型（git 忽略）
 4. **补全策略。** 短语库、RIME 联想、Qwen 统一成带来源和置信度的建议，由同一个
    投影规则竞争格子；AI 永远不抢焦点。
 5. **可访问性与稳定性。** 遥控器长按、连续方向键、断线重连、低端盒子的帧率。
-6. **英文输入体验。** English 模式目前只按字母直接上屏并做字母概率布局；
-   还需要像手机英文输入法一样补上输入中的单词候选、上屏后的下一词联想、
-   拼写纠错，以及 `wifi` / `hdmi` / `app` 等 TV 高频英文词。
+6. **英文体验深化。** 扩大 TV/影视/设备语料改进下一词联想，按用户输入学习词频，
+   并增加更多常见拼写错误与专有名词。
 
 ## 已知限制
 
 - 补全只覆盖短语库和本机历史里有的句子；库外句子仍要逐字母打。
-- 英文模式目前没有单词候选、下一词联想或拼写纠错；只在概率布局里调整字母权重。
+- 英文下一词联想来自约 500 行 TV/日常短语 bigram，开放域句子命中有限；拼写纠错
+  只覆盖一级编辑距离（含相邻字母对调），未收录的人名/缩写会原样上屏。
 - 词级上下文只预测下一个字的首字母；同音字候选还没有词级重排。
 - 0.5B 模型命中率有限，延迟以秒计；它只是偶尔省一个词的辅助源。
 - 联想来自 RIME predict，是静态 n-gram；补全与联想的排序还没学习。

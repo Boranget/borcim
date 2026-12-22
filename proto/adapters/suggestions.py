@@ -14,6 +14,16 @@ _SOURCES = {
 }
 
 
+class NullSuggestions:
+    """A provider for a language without phrase/history completions."""
+
+    def suggest(self, before: str, after: str) -> Sequence[Suggestion]:
+        return ()
+
+    def record(self, sentence: str) -> None:
+        return None
+
+
 class PhraseSuggestions:
     def __init__(self, store: CompletionStore, limit: int = 3) -> None:
         self.store = store

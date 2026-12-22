@@ -4,20 +4,22 @@
 
 1. captures the text the command started from, then asks the pure reducer what
    the command means,
-2. executes the ordered effects against the composition backend,
+2. executes the ordered effects against the language services of the mode the
+   command started in (so switching modes still commits the old pre-edit),
 3. bumps the context token only if the committed text actually changed (so
    async results for the old text expire, while cursor moves keep them),
-4. rebuilds the facts from the backend and the suggestion pipeline,
+4. rebuilds the facts from the active mode's backend and suggestion pipeline,
 5. projects the 40 cells once, and stores their placement for stability.
 
-Nothing else calls the reducer or the projector, and the reducer never calls
-the backend itself - that is what keeps "what the user sees" and "what Enter
+Nothing else calls the reducer or the projector, and the reducer never calls the
+backend itself - that is what keeps "what the user sees" and "what Enter
 does" the same version of the world.
 """
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from typing import Mapping
 
 from core import (
     AiResult,
@@ -37,7 +39,6 @@ from core import (
     reduce,
     validate,
 )
-from core.layers import english_weights
 from core.reduce import (
     Cancel,
     Commit,
@@ -53,20 +54,28 @@ from core.reduce import (
 from ports import CompositionBackend, ScoringModel, SuggestionProvider
 
 
+@dataclass(frozen=True)
+class ModeServices:
+    """Everything one input language needs for a transaction."""
+
+    backend: CompositionBackend
+    scoring: ScoringModel
+    provider: SuggestionProvider
+
+
 class Session:
     def __init__(
         self,
         *,
-        backend: CompositionBackend,
-        scoring: ScoringModel,
-        provider: SuggestionProvider,
+        services: Mapping[Mode, ModeServices],
         config: Config | None = None,
         text: str = "",
         cursor: int | None = None,
     ) -> None:
-        self.backend = backend
-        self.scoring = scoring
-        self.provider = provider
+        missing = [mode.value for mode in Mode if mode not in services]
+        if missing:
+            raise ValueError(f"missing services for modes: {', '.join(missing)}")
+        self.services = dict(services)
         self.config = config or default_config()
         validate(self.config)
 
@@ -83,18 +92,22 @@ class Session:
 
     def dispatch(self, command: Command) -> Projection:
         if isinstance(command, AiResult):
-            if command.token == self.state.token:
+            if (
+                command.token == self.state.token
+                and self.state.mode is Mode.CHINESE
+            ):
                 self.ai = (command.token, tuple(command.suggestions))
                 self._rebuild()
             return self.projection
 
         buffer = self.state.buffer
+        services = self._current_services()
         plan = reduce(self.state, self.facts, self.projection, command, self.config)
         self.state = plan.state
 
         produced: list[str] = []
         for effect in plan.effects:
-            text = self._execute(effect)
+            text = self._execute(effect, services)
             if text:
                 produced.append(text)
 
@@ -129,28 +142,32 @@ class Session:
     # effects
     # ------------------------------------------------------------------
 
-    def _execute(self, effect: Effect) -> str | None:
+    def _current_services(self) -> ModeServices:
+        return self.services[self.state.mode]
+
+    def _execute(self, effect: Effect, services: ModeServices) -> str | None:
+        backend = services.backend
         if isinstance(effect, Press):
-            text = self.backend.press(effect.key, effect.ch)
+            text = backend.press(effect.key, effect.ch)
         elif isinstance(effect, Commit):
-            text = self.backend.commit()
+            text = backend.commit()
         elif isinstance(effect, Select):
-            text = self.backend.select(effect.index)
+            text = backend.select(effect.index)
         elif isinstance(effect, Insert):
             text = effect.text
         elif isinstance(effect, Delete):
             self.state = self.state.with_buffer(self.state.buffer.backspace())
             return None
         elif isinstance(effect, Cancel):
-            self.backend.cancel()
+            backend.cancel()
             return None
         elif isinstance(effect, Page):
-            self.backend.page(effect.direction)
+            backend.page(effect.direction)
             return None
         elif isinstance(effect, Learn):
             sentence = recordable(self.state.buffer)
             if sentence:
-                self.provider.record(sentence)
+                services.provider.record(sentence)
             return None
         else:  # pragma: no cover - the effect union is closed
             raise TypeError(f"unknown effect: {effect!r}")
@@ -171,37 +188,33 @@ class Session:
     def _collect(self) -> Facts:
         state = self.state
         buffer = state.buffer
+        services = self._current_services()
 
-        if state.layer is not Layer.LETTERS or state.mode is not Mode.CHINESE:
-            composition = Composition()
+        if state.layer is Layer.LETTERS:
+            composition = services.backend.composition(buffer.before)
         else:
-            composition = self.backend.composition(buffer.before)
+            composition = Composition()
 
         letters: dict[str, float] = {}
         if state.layer is Layer.LETTERS:
-            if state.mode is Mode.ENGLISH:
-                letters = english_weights(buffer.before)
-            else:
-                letters = dict(
-                    self.scoring.letter_weights(
-                        preedit=composition.preedit,
-                        before=buffer.before,
-                        predictions=composition.predictions,
-                    )
+            letters = dict(
+                services.scoring.letter_weights(
+                    preedit=composition.preedit,
+                    before=buffer.before,
+                    predictions=composition.predictions,
                 )
+            )
 
         suggestions: tuple[Suggestion, ...] = ()
-        if (
-            state.layer is Layer.LETTERS
-            and state.mode is Mode.CHINESE
-            and not composition.preedit
-        ):
-            suggestions = self._suggestions(buffer.before, buffer.after)
+        if state.layer is Layer.LETTERS and not composition.preedit:
+            suggestions = self._suggestions(
+                services.provider, buffer.before, buffer.after
+            )
 
         boosts: tuple[float, ...] = ()
         if composition.source:
             boosts = tuple(
-                self.scoring.source_boosts(
+                services.scoring.source_boosts(
                     buffer.before, tuple(cand.text for cand in composition.source)
                 )
             )
@@ -213,10 +226,17 @@ class Session:
             boosts=boosts,
         )
 
-    def _suggestions(self, before: str, after: str) -> tuple[Suggestion, ...]:
-        base: list[Suggestion] = list(self.provider.suggest(before, after))
+    def _suggestions(
+        self, provider: SuggestionProvider, before: str, after: str
+    ) -> tuple[Suggestion, ...]:
+        base: list[Suggestion] = list(provider.suggest(before, after))
         token, items = self.ai
-        if token == self.state.token and items:
+        # The local LLM completer is a Chinese-language model.
+        if (
+            self.state.mode is Mode.CHINESE
+            and token == self.state.token
+            and items
+        ):
             seen = {item.text for item in base}
             for item in items:
                 if len(base) >= self.config.completion_k:

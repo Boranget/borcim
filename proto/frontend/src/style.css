@@ -5,7 +5,7 @@
   --panel: rgba(18, 25, 43, 0.72);
   --line: rgba(132, 158, 210, 0.16);
   --text: #eaf0ff;
-  --muted: #8b9ab8;
+  --muted: #9aa9c8;
   --focus: #7dd3fc;
   --letter: #70a5ff;
   --candidate: #fbbf24;
@@ -172,7 +172,7 @@ body {
 }
 
 .placeholder {
-  color: rgba(139, 154, 184, 0.55);
+  color: rgba(154, 169, 200, 0.68);
 }
 
 .preedit {
@@ -259,6 +259,15 @@ body {
   transform: translateY(-1px);
 }
 
+.cell:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.cell.focus:focus-visible {
+  outline: none;
+}
+
 .cell:not(.empty):active {
   transform: scale(0.97);
 }
@@ -297,7 +306,7 @@ body {
 
 .sub {
   min-height: 1em;
-  font-size: clamp(8px, 0.62vw, 11px);
+  font-size: clamp(9px, 0.68vw, 12px);
   line-height: 1.05;
   color: var(--muted);
   letter-spacing: 0.06em;
@@ -374,7 +383,7 @@ body {
   color: #d1fae5;
 }
 .kind-completion .sub {
-  color: rgba(167, 243, 208, 0.55);
+  color: rgba(167, 243, 208, 0.74);
 }
 
 .kind-function {
@@ -386,7 +395,7 @@ body {
   font-size: clamp(13px, 1.2vw, 19px);
 }
 .kind-function .sub {
-  color: rgba(153, 246, 228, 0.55);
+  color: rgba(153, 246, 228, 0.72);
 }
 
 .kind-digit {
@@ -556,16 +565,72 @@ kbd {
 
 @media (max-height: 460px) {
   /* A 480p window has ~380px of CSS viewport once Chrome's chrome is gone.
-     The grid alone needs ~270px, so drop the decorative header and the key
-     hints instead of clipping the bottom row. */
-  .top,
-  .bottom {
+     Keep the mode/layer chips as a compact strip instead of hiding the whole
+     header, and shrink the composition box so the grid still fits. */
+  .shell {
+    gap: 4px;
+    padding: 4px 10px;
+  }
+  .top {
+    justify-content: flex-end;
+    min-height: 22px;
+  }
+  .top .brand {
     display: none;
   }
-  .shell {
-    gap: 6px;
-    padding-top: 6px;
-    padding-bottom: 6px;
+  .status {
+    gap: 4px;
+  }
+  .chip {
+    padding: 3px 8px;
+    font-size: 10px;
+  }
+  .stage {
+    gap: 4px;
+  }
+  .composition {
+    min-height: 36px;
+    padding: 4px 10px;
+    border-radius: 10px;
+  }
+  .committed {
+    font-size: 16px;
+    line-height: 1.2;
+    max-height: 2.4em;
+  }
+  .preedit {
+    min-height: 1em;
+    font-size: 12px;
+  }
+  .grid,
+  .composition {
+    width: min(94vw, calc(56vh * 1.6), 1320px);
+  }
+  .bottom {
+    font-size: 10px;
+  }
+  .bottom > .hint {
+    display: none;
+  }
+  .connection {
+    padding: 3px 8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  .caret {
+    animation: none;
+    opacity: 1;
+  }
+  .cell.focus::after {
+    display: none;
   }
 }
 

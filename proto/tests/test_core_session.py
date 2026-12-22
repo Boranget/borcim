@@ -12,11 +12,14 @@ if str(PROTO) not in sys.path:
 if str(PROTO / "tests") not in sys.path:
     sys.path.insert(0, str(PROTO / "tests"))
 
-from app.session import Session  # noqa: E402
+from adapters.english import EnglishBackend, EnglishLexicon, EnglishScoring
+from adapters.suggestions import NullSuggestions
+from app.session import ModeServices, Session  # noqa: E402
 from core import (  # noqa: E402
     AiResult,
     Click,
     Key,
+    Mode,
     SetContext,
     Suggestion,
     SuggestionSource,
@@ -30,14 +33,35 @@ WORDS = {
     "ni": ("你", "尼"),
     "nihao": ("你好",),
 }
+ENGLISH_LEXICON = EnglishLexicon(
+    {word: 5.0 for word in ("a", "ab", "are", "b", "hi", "hello", "there", "you")},
+    bigrams={"hi": [["there", 1]], "there": [["you", 1]], "you": [["are", 1]]},
+)
+
+
+def english_services() -> ModeServices:
+    return ModeServices(
+        backend=EnglishBackend(ENGLISH_LEXICON),
+        scoring=EnglishScoring(ENGLISH_LEXICON),
+        provider=NullSuggestions(),
+    )
 
 
 def build(words=WORDS, after=None, suggestions=()) -> Session:
     return Session(
-        backend=FakeBackend(words=words, after=after),
-        scoring=FakeScoring(),
-        provider=FakeProvider(suggestions),
+        services={
+            Mode.CHINESE: ModeServices(
+                backend=FakeBackend(words=words, after=after),
+                scoring=FakeScoring(),
+                provider=FakeProvider(suggestions),
+            ),
+            Mode.ENGLISH: english_services(),
+        }
     )
+
+
+def chinese(session: Session) -> ModeServices:
+    return session.services[Mode.CHINESE]
 
 
 def tap(session: Session, action_id: str) -> None:
@@ -131,10 +155,15 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(session.text, "你")
         self.assertEqual(session.state.mode.value, "english")
         tap(session, "letter:a")
+        self.assertEqual(session.facts.composition.preedit, "a")
+        self.assertEqual(session.text, "你")
+        session.dispatch(Key("enter"))
         self.assertEqual(session.text, "你a")
         tap(session, "fn:shift")
         tap(session, "letter:b")
-        self.assertEqual(session.text, "你aB")
+        self.assertEqual(session.facts.composition.preedit, "B")
+        session.dispatch(Key("enter"))
+        self.assertEqual(session.text, "你a B")
 
     def test_english_never_shows_chinese_associations(self) -> None:
         session = build(after={"你": ("我们", "你们")})
@@ -144,13 +173,25 @@ class FlowTest(unittest.TestCase):
         self.assertIn("我们", labels(session, ActionKind.ASSOCIATION))
         tap(session, "fn:mode")
         self.assertFalse(labels(session, ActionKind.ASSOCIATION))
+        self.assertFalse(labels(session, ActionKind.COMPLETION))
+
+    def test_english_associations_continue_the_sentence(self) -> None:
+        session = build()
+        tap(session, "fn:mode")
+        type_letters(session, "hi")
+        session.dispatch(Key("enter"))
+        self.assertEqual(session.text, "hi")
+        self.assertIn("there", labels(session, ActionKind.ASSOCIATION))
+        tap(session, "assoc:0")
+        self.assertEqual(session.text, "hi there")
+        self.assertIn("you", labels(session, ActionKind.ASSOCIATION))
 
     def test_punctuation_commits_before_inserting(self) -> None:
         session = build(suggestions=())
         type_letters(session, "nihao")
         tap(session, "punct:。")
         self.assertEqual(session.text, "你好。")
-        self.assertEqual(session.provider.recorded, ["你好"])
+        self.assertEqual(chinese(session).provider.recorded, ["你好"])
 
     def test_space_commits_the_composition(self) -> None:
         session = build()
@@ -464,9 +505,12 @@ class InvariantTest(unittest.TestCase):
         self.assertEqual(session.text, "你好世界")
         self.assertEqual(session.cursor, 2)
         self.assertEqual(session.facts.composition.preedit, "")
-        self.assertEqual(session.backend.cancels, 1)
+        self.assertEqual(chinese(session).backend.cancels, 1)
         tap(session, "fn:mode")
         type_letters(session, "a")
+        self.assertEqual(session.facts.composition.preedit, "a")
+        self.assertEqual(session.text, "你好世界")
+        session.dispatch(Key("enter"))
         self.assertEqual(session.text, "你好a世界")
 
 

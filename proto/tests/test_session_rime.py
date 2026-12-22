@@ -14,18 +14,18 @@ PROTO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROTO))
 
 from adapters.context_model import ContextModel  # noqa: E402
+from adapters.english import EnglishBackend, EnglishLexicon, EnglishScoring  # noqa: E402
 from adapters.phrase_store import CompletionStore  # noqa: E402
 from adapters.pinyin_model import PinyinLetterModel  # noqa: E402
 from adapters.rime import RimeBackend  # noqa: E402
 from adapters.rime_bridge import RimeBridge  # noqa: E402
 from adapters.scoring import PinyinScoring  # noqa: E402
 from adapters.setup_user_proto import setup_user_proto  # noqa: E402
-from adapters.suggestions import PhraseSuggestions  # noqa: E402
-from app.session import Session  # noqa: E402
-from core import Click, Key, SetContext, default_config  # noqa: E402
+from adapters.suggestions import NullSuggestions, PhraseSuggestions  # noqa: E402
+from app.session import ModeServices, Session  # noqa: E402
+from core import Click, Key, Mode, SetContext, default_config  # noqa: E402
 from core.actions import ActionKind  # noqa: E402
 from core.grid import CELLS, cell_index, distance  # noqa: E402
-from core.state import Mode  # noqa: E402
 
 
 class RimeSessionTest(unittest.TestCase):
@@ -34,6 +34,7 @@ class RimeSessionTest(unittest.TestCase):
         setup_user_proto()
         cls.model = PinyinLetterModel.from_dict()
         cls.context = ContextModel.load()
+        cls.english = EnglishLexicon.from_data()
         cls.bridge = RimeBridge()
 
     @classmethod
@@ -44,9 +45,18 @@ class RimeSessionTest(unittest.TestCase):
         self.sid = self.bridge.create_session()
         self.store = CompletionStore(history_path=None, load_history=False)
         self.session = Session(
-            backend=RimeBackend(self.bridge, self.sid),
-            scoring=PinyinScoring(self.model, self.context),
-            provider=PhraseSuggestions(self.store),
+            services={
+                Mode.CHINESE: ModeServices(
+                    backend=RimeBackend(self.bridge, self.sid),
+                    scoring=PinyinScoring(self.model, self.context),
+                    provider=PhraseSuggestions(self.store),
+                ),
+                Mode.ENGLISH: ModeServices(
+                    backend=EnglishBackend(self.english),
+                    scoring=EnglishScoring(self.english),
+                    provider=NullSuggestions(),
+                ),
+            },
             config=default_config(),
         )
 
@@ -213,10 +223,16 @@ class RimeSessionTest(unittest.TestCase):
         self.assertEqual(self.session.state.mode, Mode.ENGLISH)
         self.tap("letter:h")
         self.tap("letter:i")
+        self.assertEqual(self.session.text, "")
+        self.assertEqual(self.preedit, "hi")
+        self.assertIn("hi", self.labels(ActionKind.CANDIDATE))
+        self.session.dispatch(Key("enter"))
         self.assertEqual(self.session.text, "hi")
         self.tap("fn:shift")
         self.tap("letter:a")
-        self.assertEqual(self.session.text, "hiA")
+        self.assertEqual(self.preedit, "A")
+        self.session.dispatch(Key("enter"))
+        self.assertEqual(self.session.text, "hi A")
 
     def test_english_has_no_chinese_associations(self) -> None:
         self.type("nihao")
@@ -241,7 +257,7 @@ class RimeSessionTest(unittest.TestCase):
         self.assertEqual(self.session.text, "你好" + completion.payload.text)
 
     def test_context_model_prefers_the_expected_initial(self) -> None:
-        scoring = self.session.scoring
+        scoring = self.session.services[Mode.CHINESE].scoring
         before = scoring.letter_weights(
             preedit="", before="我", predictions=()
         )
@@ -253,7 +269,7 @@ class RimeSessionTest(unittest.TestCase):
 
     def test_context_model_does_not_touch_letter_continuations(self) -> None:
         self.type("ni")
-        scoring = self.session.scoring
+        scoring = self.session.services[Mode.CHINESE].scoring
         scoring.context = ContextModel(uni={"n": {"z": 1000}})
         probs = scoring.letter_weights(
             preedit="ni", before="", predictions=()

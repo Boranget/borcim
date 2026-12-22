@@ -207,9 +207,8 @@ def activate(state: State, facts: Facts, action: Action, config: Config) -> Plan
 
     if kind is ActionKind.LETTER:
         ch = action.payload.ch
-        if state.mode is Mode.ENGLISH:
-            text = ch.upper() if state.shift else ch
-            return Plan(replace(state, view=ring), (Insert(text),))
+        if state.mode is Mode.ENGLISH and state.shift:
+            ch = ch.upper()
         return Plan(replace(state, view=ring), (Press("letter", ch),))
 
     if kind in (ActionKind.DIGIT, ActionKind.SYMBOL):

@@ -19,7 +19,8 @@ if str(PROTO / "tests") not in sys.path:
 from fastapi.testclient import TestClient  # noqa: E402
 
 import server  # noqa: E402
-from app.session import Session  # noqa: E402
+from app.session import ModeServices, Session  # noqa: E402
+from core import Mode  # noqa: E402
 from fakes import FakeBackend, FakeProvider, FakeScoring  # noqa: E402
 
 
@@ -38,12 +39,21 @@ class FakeServices:
         sid = self._next
         self._next += 1
         session = Session(
-            backend=FakeBackend(
-                words={"ni": ("你", "尼")},
-                after={"你": ("好", "们")},
-            ),
-            scoring=FakeScoring(),
-            provider=FakeProvider(),
+            services={
+                Mode.CHINESE: ModeServices(
+                    backend=FakeBackend(
+                        words={"ni": ("你", "尼")},
+                        after={"你": ("好", "们")},
+                    ),
+                    scoring=FakeScoring(),
+                    provider=FakeProvider(),
+                ),
+                Mode.ENGLISH: ModeServices(
+                    backend=FakeBackend(words={"hi": ("hi",)}),
+                    scoring=FakeScoring(),
+                    provider=FakeProvider(),
+                ),
+            }
         )
         self.sessions[sid] = session
         return session, sid

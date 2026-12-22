@@ -69,14 +69,13 @@ class LettersTest(unittest.TestCase):
         projection = project(state, facts, CONFIG)
         self.assertEqual(len(of_kind(projection, ActionKind.CANDIDATE)), 10)
 
-    def test_english_has_no_chinese_associations(self) -> None:
+    def test_english_projects_its_associations(self) -> None:
         facts = Facts(
             composition=Composition(predictions=predictions(4)),
             letters={ch: 0.85 / 26 for ch in LETTERS},
         )
-        state = make_state(mode=Mode.ENGLISH)
-        projection = project(state, facts, CONFIG)
-        self.assertFalse(of_kind(projection, ActionKind.ASSOCIATION))
+        projection = project(make_state(mode=Mode.ENGLISH), facts, CONFIG)
+        self.assertEqual(len(of_kind(projection, ActionKind.ASSOCIATION)), 4)
         self.assertEqual(len(of_kind(projection, ActionKind.LETTER)), 26)
 
 

@@ -15,50 +15,6 @@ from typing import Mapping
 from .actions import ActionKind
 from .grid import CELLS, cell_index
 from .state import Layer
-from .text import at_sentence_start
-
-ENGLISH_FREQ = {
-    "e": 12.7,
-    "t": 9.1,
-    "a": 8.2,
-    "o": 7.5,
-    "i": 7.0,
-    "n": 6.7,
-    "s": 6.3,
-    "h": 6.1,
-    "r": 6.0,
-    "d": 4.3,
-    "l": 4.0,
-    "c": 2.8,
-    "u": 2.8,
-    "m": 2.4,
-    "w": 2.4,
-    "f": 2.2,
-    "g": 2.0,
-    "y": 2.0,
-    "p": 1.9,
-    "b": 1.5,
-    "v": 1.0,
-    "k": 0.8,
-    "j": 0.15,
-    "x": 0.15,
-    "q": 0.10,
-    "z": 0.07,
-}
-
-ENGLISH_MASS = 0.85
-ENGLISH_STARTERS = "tiashw"
-
-
-def english_weights(before: str) -> dict[str, float]:
-    """Relative letter weights for English typing, normalised to ``ENGLISH_MASS``."""
-    total = sum(ENGLISH_FREQ.values())
-    probs = {ch: value / total for ch, value in ENGLISH_FREQ.items()}
-    if at_sentence_start(before):
-        for ch in ENGLISH_STARTERS:
-            probs[ch] = probs.get(ch, 0.0) * 1.35
-    scale = sum(probs.values())
-    return {ch: value / scale * ENGLISH_MASS for ch, value in probs.items()}
 
 
 @dataclass(frozen=True)

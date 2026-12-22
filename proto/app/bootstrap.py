@@ -12,15 +12,16 @@ import threading
 from pathlib import Path
 
 from adapters.context_model import ContextModel
+from adapters.english import EnglishBackend, EnglishLexicon, EnglishScoring
 from adapters.phrase_store import CompletionStore
 from adapters.pinyin_model import PinyinLetterModel
 from adapters.rime import RimeBackend
 from adapters.rime_bridge import RimeBridge
 from adapters.scoring import PinyinScoring
 from adapters.setup_user_proto import setup_user_proto
-from adapters.suggestions import PhraseSuggestions
-from app.session import Session
-from core import Config, default_config, validate
+from adapters.suggestions import NullSuggestions, PhraseSuggestions
+from app.session import ModeServices, Session
+from core import Config, Mode, default_config, validate
 from core.config import ConfigError
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -55,6 +56,7 @@ class Services:
         self.model: PinyinLetterModel | None = None
         self.context: ContextModel | None = None
         self.store: CompletionStore | None = None
+        self.english: EnglishLexicon | None = None
         self._lock = threading.Lock()
 
     def load(self) -> "Services":
@@ -65,16 +67,28 @@ class Services:
                 self.model = PinyinLetterModel.from_dict()
                 self.context = ContextModel.load()
                 self.store = CompletionStore()
+                self.english = EnglishLexicon.from_data()
         return self
 
     def open_session(self) -> tuple[Session, int]:
         self.load()
         assert self.bridge is not None
+        assert self.english is not None
         sid = self.bridge.create_session()
+        english = self.english
         session = Session(
-            backend=RimeBackend(self.bridge, sid),
-            scoring=PinyinScoring(self.model, self.context),
-            provider=PhraseSuggestions(self.store),
+            services={
+                Mode.CHINESE: ModeServices(
+                    backend=RimeBackend(self.bridge, sid),
+                    scoring=PinyinScoring(self.model, self.context),
+                    provider=PhraseSuggestions(self.store),
+                ),
+                Mode.ENGLISH: ModeServices(
+                    backend=EnglishBackend(english),
+                    scoring=EnglishScoring(english),
+                    provider=NullSuggestions(),
+                ),
+            },
             config=self.config,
         )
         return session, sid

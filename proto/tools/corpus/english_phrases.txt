@@ -1,0 +1,747 @@
+# English TV / remote / everyday phrases used to learn next-word bigrams.
+# One phrase per line; lowercase; punctuation is ignored.
+turn on the tv
+turn off the tv
+turn on the television
+turn off the television
+switch to hdmi one
+switch to hdmi two
+switch to hdmi three
+switch to the hdmi input
+change the input source
+change the input
+open the input menu
+switch to channel five
+change the channel
+next channel
+previous channel
+last channel
+channel up
+channel down
+volume up
+volume down
+turn the volume up
+turn the volume down
+mute the volume
+mute the sound
+unmute the sound
+increase the volume
+decrease the volume
+the volume is too loud
+the volume is too low
+open settings
+open the settings
+open the settings menu
+open display settings
+open sound settings
+open network settings
+open wifi settings
+open bluetooth settings
+open language settings
+open about
+open the app store
+open app store
+open youtube
+open netflix
+open bilibili
+open iqiyi
+open youku
+open spotify
+open the browser
+open browser
+open google
+open the camera
+open camera
+open gallery
+open photos
+open music
+open the music player
+open the file manager
+open google play
+open the play store
+play youtube
+play netflix
+watch youtube
+watch netflix
+watch bilibili
+watch iqiyi
+search on youtube
+search youtube
+search on google
+search for movies
+search for videos
+search for music
+search for wifi
+search for channels
+search the app store
+install the app
+install an app
+update the app
+delete the app
+uninstall the app
+download the app
+download the update
+check for updates
+update the system
+update the software
+restart the tv
+restart the device
+reboot the device
+power off
+power on
+turn off the screen
+turn on the screen
+go back
+go back to home
+go to home
+go home
+return to home
+back to home
+open the home screen
+open the main menu
+open the menu
+press ok
+press back
+press menu
+press home
+connect to wifi
+connect to the wifi
+turn on wifi
+turn off wifi
+wifi settings
+wifi password
+wifi connection
+wifi network
+the wifi is not working
+the wifi is slow
+the wifi is connected
+the wifi is disconnected
+connect to the network
+open the network
+network settings
+network connection
+the network connection is lost
+the internet is slow
+connect the phone to the tv
+cast the screen to the tv
+cast to the tv
+mirror the screen
+share the screen
+pair bluetooth remote
+pair the remote
+pair a device
+connect bluetooth
+turn on bluetooth
+turn off bluetooth
+bluetooth settings
+bluetooth speaker
+turn on the bluetooth speaker
+connect the speaker
+connect the headphones
+pair the headphones
+play some music
+play music
+play a song
+play a game
+play games
+play the next episode
+play the previous episode
+next episode
+previous episode
+pause the video
+pause playback
+resume playback
+stop playback
+stop the video
+play the video
+play the movie
+watch a movie
+watch a film
+watch tv
+watch a show
+watch the news
+read the news
+check the weather
+check the news
+check the time
+what time is it
+what is the time
+what is the weather
+how is the weather
+the weather is nice
+the weather is cold
+the weather is hot
+it is raining
+it is sunny today
+set a timer
+set an alarm
+set the sleep timer
+sleep timer
+turn on subtitles
+turn off subtitles
+show subtitles
+subtitle settings
+change the subtitle
+change the language
+switch the language
+switch the language to english
+switch the language to chinese
+change the picture mode
+change the picture size
+picture settings
+brightness up
+brightness down
+turn up the brightness
+turn down the brightness
+the screen is too bright
+the picture is not clear
+the sound is not working
+the remote is not working
+the remote control is not working
+please change the battery
+change the battery
+the battery is low
+my phone battery is low
+the remote battery is low
+the tv is not working
+the tv is frozen
+turn the tv off and on
+check the cable
+check the connection
+check the manual
+read the manual
+open the user guide
+reset the device
+reset the tv
+factory reset
+clear the cache
+clear history
+delete history
+show history
+watch history
+my watch list
+my favorites
+add to favorites
+add to my list
+remove from favorites
+show my playlist
+play my playlist
+open my playlist
+next track
+previous track
+shuffle play
+repeat all
+turn on the living room light
+turn off the living room light
+turn on the light
+turn off the lights
+dim the lights
+turn on the air conditioner
+turn off the air conditioner
+set the temperature
+the temperature is too high
+the temperature is too low
+open the curtain
+close the curtain
+lock the door
+unlock the door
+check the camera
+show the camera
+the camera is offline
+hello
+hello there
+hello everyone
+hello world
+hi there
+good morning
+good afternoon
+good evening
+good night
+how are you
+how are you doing
+how is it going
+i am fine
+i am good
+i am fine thank you
+thank you
+thank you very much
+thanks a lot
+thanks for your help
+you are welcome
+no problem
+no worries
+nice to meet you
+nice to see you
+see you later
+see you soon
+see you tomorrow
+long time no see
+what is your name
+my name is
+where are you from
+where are you
+where is the remote
+where is the tv
+where is the wifi
+where is the bathroom
+where is the kitchen
+where is the station
+where is the airport
+where is the hospital
+where is the supermarket
+how do i get to
+how do i connect
+how do i change
+how do i open
+how do i play
+how do i reset
+how much is it
+how much does it cost
+how many people
+how old are you
+how long is it
+what is this
+what is that
+what is happening
+what happened
+what do you think
+what do you want
+what do you mean
+what is the matter
+what is wrong
+what can i do
+what time does it start
+what time does it end
+can you help me
+please help me
+can you hear me
+can you see it
+can you show me
+can you tell me
+could you please
+please wait
+please try again
+please turn it off
+please turn it on
+please play it
+please open it
+i want to watch
+i want to see
+i want to play
+i want to know
+i want to go
+i want to eat
+i want to buy
+i want a movie
+i want some music
+i would like to
+i would like a
+i don't know
+i don't understand
+i don't like it
+i don't want it
+i think so
+i think it is good
+i think it is great
+i like it
+i like this
+i like that
+i love you
+i love this
+i love it
+i am sorry
+i am ready
+i am busy
+i am tired
+i am hungry
+i am at home
+i am on my way
+i will be there
+i will call you
+i will try
+i can do it
+i can help you
+let me know
+let me see
+let me try
+let me check
+excuse me
+of course
+for example
+for sure
+in fact
+by the way
+at least
+at night
+in the morning
+in the afternoon
+in the evening
+on the weekend
+next week
+last night
+this morning
+right now
+just a moment
+a lot of
+a little bit
+more than
+less than
+one more time
+one more thing
+that is great
+that is good
+that is nice
+that is right
+that is fine
+it is ok
+it is good
+it is great
+it is fine
+it is not working
+it is too expensive
+it is very good
+do you like
+do you want
+do you know
+do you have
+do you need
+do you understand
+did you see
+did you hear
+are you ready
+are you ok
+are you sure
+have a nice day
+have a good day
+have a good time
+happy birthday
+happy new year
+merry christmas
+good luck
+take care
+good job
+well done
+sounds good
+looks good
+looks great
+see the difference
+once upon a time
+as soon as possible
+as well as
+because of
+instead of
+according to
+on the other hand
+at the same time
+today is monday
+today is tuesday
+today is a good day
+i am reading the news
+i am watching the news
+i am watching a movie
+i am listening to music
+what are you doing
+what are you watching
+what are you looking for
+i am looking for a movie
+i am looking for my phone
+i am looking for the remote
+i lost my remote
+i lost my phone
+i need help
+i need a break
+i need some water
+i need more time
+i need a new phone
+my phone is not working
+my computer is not working
+my remote is not working
+my favorite movie
+my favorite show
+my favorite song
+my favorite channel
+the movie is good
+the movie is great
+the movie is boring
+the movie is on youtube
+the movie starts at eight
+the show starts at nine
+the news is on
+the game is on
+the match is on
+open bilibili and play
+open youtube and search
+open netflix and watch
+play the song on youtube
+play the movie on netflix
+look for the remote
+look for the movie
+check the settings
+check the connection
+check the battery
+turn the tv on again
+turn the volume down a little
+set the volume to twenty
+set the volume to thirty
+set the timer for ten minutes
+remind me tomorrow
+remind me later
+remember to call me
+call me later
+call me back
+send me a message
+send an email
+check my email
+check my messages
+check the calendar
+open the calendar
+what is on tv
+what is on tonight
+what is on today
+what is playing tonight
+is there a movie
+is there a game
+is there any news
+play something good
+play something funny
+play something new
+play some jazz
+play some rock
+play some pop music
+play some classical music
+play some relaxing music
+find a good movie
+find a good song
+find a good show
+find something to watch
+search for a movie
+search for a song
+search for a show
+search for the channel
+show me the movie
+show me the news
+show me the weather
+show me the time
+show me my photos
+open the web browser
+open a new tab
+close the tab
+refresh the page
+go to the previous page
+go to the next page
+type a message
+write an email
+read my messages
+reply to the message
+accept the call
+decline the call
+answer the call
+make a call
+end the call
+turn on the microphone
+turn off the microphone
+turn on the speaker
+turn off the speaker
+turn on the camera
+turn off the camera
+take a photo
+take a picture
+record a video
+stop recording
+start recording
+open the recording
+play the recording
+delete the photo
+delete the video
+share the photo
+share the video
+save the photo
+save the file
+open the file
+open the folder
+copy the file
+move the file
+rename the file
+create a folder
+delete the folder
+file manager
+local files
+local media
+usb drive
+usb device
+external storage
+internal storage
+free up space
+storage settings
+memory settings
+disk space
+the disk is full
+the file is corrupted
+the file is not found
+the app is not responding
+the app crashed
+the app is slow
+the app needs an update
+the app has an update
+the system is updating
+the system is up to date
+do not turn off the tv during the update
+wait for the update
+the update is finished
+the installation is complete
+the connection is unstable
+the cable is loose
+the signal is weak
+the signal is good
+the channel is unavailable
+the channel is not available
+the video is not available
+the video is loading
+the video is buffering
+the video is lagging
+the sound is out of sync
+check the audio output
+change the audio output
+change the audio track
+select the audio language
+select the subtitle language
+hdmi one
+hdmi two
+hdmi three
+av input
+aux input
+optical input
+digital audio
+analog audio
+home theater
+smart tv
+android tv
+apple tv
+google tv
+fire tv
+chromecast
+set top box
+tv box
+remote control
+voice control
+voice search
+voice assistant
+press the microphone button
+press and hold
+press the home button
+press the back button
+press the menu button
+press the volume button
+press the power button
+press the ok button
+choose the source
+choose the channel
+choose the language
+choose the device
+choose the network
+choose the app
+select the device
+select the network
+select the input
+select the source
+select the language
+select the country
+select the region
+select the time zone
+select the wifi network
+enter the password
+enter the pin
+enter the code
+enter the name
+enter the address
+scan for networks
+scan for devices
+scan the qr code
+show the password
+forgot the password
+change the password
+reset the password
+remember the password
+save the password
+sign in
+sign in with google
+sign in with your account
+sign out
+log in
+log out
+create an account
+my account
+account settings
+profile settings
+privacy settings
+security settings
+parental controls
+kids mode
+child lock
+screen saver
+screen resolution
+screen size
+screen mirroring
+display settings
+sound settings
+audio settings
+speaker settings
+picture quality
+picture mode
+movie mode
+game mode
+standard mode
+vivid mode
+dynamic mode
+energy saving
+eco mode
+sleep mode
+power saving
+auto power off
+auto brightness
+auto volume
+auto play
+auto update
+language and input
+keyboard settings
+input method
+default keyboard
+google keyboard
+voice input
+text to speech
+date and time
+time zone
+clock settings
+timer settings
+alarm settings
+weather settings
+location settings
+location services
+nearby devices
+connected devices
+device name
+device info
+model number
+serial number
+software version
+firmware version
+build number
+legal information
+terms of service
+privacy policy
+send feedback
+report a problem
+help center
+user manual
+quick start guide
+customer support
+contact us
+about the device
+about the tv
+check the model
+check the version
+check the network
+check the signal
+check the sound
+check the picture
+check the display

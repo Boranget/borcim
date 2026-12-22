@@ -9,7 +9,8 @@ from __future__ import annotations
 from typing import Mapping, Sequence
 
 from core import Candidate, Composition, Suggestion
-from core.layers import ENGLISH_FREQ
+
+LETTER_WEIGHTS = {ch: 0.92 / 26 for ch in "abcdefghijklmnopqrstuvwxyz"}
 
 
 class FakeBackend:
@@ -138,9 +139,7 @@ class FakeScoring:
         weights: Mapping[str, float] | None = None,
         boosts: Sequence[float] | None = None,
     ) -> None:
-        self.weights = dict(
-            weights or {ch: 0.92 / len(ENGLISH_FREQ) for ch in ENGLISH_FREQ}
-        )
+        self.weights = dict(weights or LETTER_WEIGHTS)
         self.boosts = tuple(boosts) if boosts is not None else None
         self.calls = 0
 

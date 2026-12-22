@@ -57,7 +57,7 @@ app.innerHTML = `
           <p>五键气泡输入</p>
         </div>
       </div>
-      <div class="status" id="status"></div>
+      <div class="status" id="status" role="status" aria-live="polite" aria-atomic="true"></div>
     </header>
 
     <main class="stage">
@@ -65,7 +65,14 @@ app.innerHTML = `
         <div class="committed" id="committed"><span class="placeholder">输入文字…</span></div>
         <div class="preedit" id="preedit"></div>
       </section>
-      <div class="grid" id="grid" role="grid" aria-label="气泡键盘"></div>
+      <div
+        class="grid"
+        id="grid"
+        role="grid"
+        aria-label="气泡键盘"
+        aria-rowcount="5"
+        aria-colcount="8"
+      ></div>
     </main>
 
     <footer class="bottom">
@@ -73,7 +80,7 @@ app.innerHTML = `
       <div class="connection" id="connection"><i></i><span>连接中</span></div>
     </footer>
   </div>
-  <div class="toast" id="toast"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
 `;
 
 const grid = document.querySelector<HTMLDivElement>("#grid")!;
@@ -83,12 +90,31 @@ const statusEl = document.querySelector<HTMLDivElement>("#status")!;
 const connectionEl = document.querySelector<HTMLDivElement>("#connection")!;
 const toastEl = document.querySelector<HTMLDivElement>("#toast")!;
 
-const buttons: HTMLButtonElement[] = [];
+interface CellView {
+  button: HTMLButtonElement;
+  label: HTMLElement;
+  sub: HTMLElement;
+  prob: HTMLElement;
+  baseClass: string;
+  sig: string;
+  focused: boolean;
+  weight: number;
+  kind: string;
+  hasSub: boolean;
+}
+
+const views: CellView[] = [];
 for (let i = 0; i < 40; i++) {
   const b = document.createElement("button");
   b.className = "cell empty";
   b.dataset.cell = String(i);
   b.type = "button";
+  b.disabled = true;
+  b.tabIndex = -1;
+  b.setAttribute("role", "gridcell");
+  b.setAttribute("aria-rowindex", String(Math.floor(i / 8) + 1));
+  b.setAttribute("aria-colindex", String((i % 8) + 1));
+  b.setAttribute("aria-selected", "false");
   b.innerHTML = `<span class="label"></span><span class="sub"></span><i class="prob"></i>`;
   b.addEventListener("click", () => {
     // Click by action id: a re-layout between paint and click cannot make the
@@ -97,10 +123,19 @@ for (let i = 0; i < 40; i++) {
     if (action) send({ type: "click", action });
   });
   grid.appendChild(b);
-  buttons.push(b);
+  views.push({
+    button: b,
+    label: b.querySelector<HTMLElement>(".label")!,
+    sub: b.querySelector<HTMLElement>(".sub")!,
+    prob: b.querySelector<HTMLElement>(".prob")!,
+    baseClass: "cell empty",
+    sig: "empty",
+    focused: false,
+    weight: -1,
+    kind: "",
+    hasSub: false,
+  });
 }
-
-const lastLabels: string[] = new Array(40).fill("");
 
 // Bubble text is laid out by hand rather than with fixed font sizes: an 8x5
 // grid has to stay readable from 55 px cells (1280x720 at 150% scaling) up to
@@ -153,21 +188,19 @@ function fitLabel(
 }
 
 function applyFonts(): void {
+  const cellW = views[0].button.clientWidth;
+  const cellH = views[0].button.clientHeight;
+  if (cellW <= 0 || cellH <= 0) return;
   const sizes: number[] = new Array(40).fill(0);
 
   // Pass 1: all writes. Only the first cell is measured because every cell in
   // the grid has identical dimensions.
-  const cellW = buttons[0].clientWidth;
-  const cellH = buttons[0].clientHeight;
   for (let i = 0; i < 40; i++) {
-    const el = buttons[i];
-    if (el.classList.contains("empty")) continue;
-    const labelEl = el.querySelector<HTMLElement>(".label")!;
-    const subEl = el.querySelector<HTMLElement>(".sub")!;
-    const kind = el.className.replace(/^cell kind-/, "").split(" ")[0];
-    const fit = fitLabel(labelEl.textContent ?? "", kind, subEl.textContent !== "", cellW, cellH);
-    labelEl.classList.toggle("wrap", fit.wrap);
-    labelEl.style.fontSize = `${fit.size.toFixed(2)}px`;
+    const view = views[i];
+    if (view.baseClass === "cell empty") continue;
+    const fit = fitLabel(view.label.textContent ?? "", view.kind, view.hasSub, cellW, cellH);
+    view.label.classList.toggle("wrap", fit.wrap);
+    view.label.style.fontSize = `${fit.size.toFixed(2)}px`;
     sizes[i] = fit.wrap ? 0 : fit.size;
   }
 
@@ -176,7 +209,7 @@ function applyFonts(): void {
   const fixes: Array<[HTMLElement, number]> = [];
   for (let i = 0; i < 40; i++) {
     if (!sizes[i]) continue;
-    const labelEl = buttons[i].querySelector<HTMLElement>(".label")!;
+    const labelEl = views[i].label;
     if (labelEl.clientWidth > 0 && labelEl.scrollWidth > labelEl.clientWidth + 1) {
       fixes.push([labelEl, sizes[i] * (labelEl.clientWidth / labelEl.scrollWidth) * 0.97]);
     }
@@ -203,39 +236,50 @@ function toast(text: string) {
   window.setTimeout(() => toastEl.classList.remove("show"), 900);
 }
 
+let lastCommitted: string | null = null;
+let lastCursor = -1;
+let lastPreedit: string | null = null;
+let lastStatus = "";
+
 function render(state: Snapshot) {
-  const committed = state.committed;
-  if (committed) {
-    const cursor = Math.max(0, Math.min(committed.length, state.cursor ?? committed.length));
-    if (cursor < committed.length) {
-      committedEl.innerHTML =
-        escapeHtml(committed.slice(0, cursor)) +
-        `<b class="caret inline"></b>` +
-        escapeHtml(committed.slice(cursor));
+  if (state.committed !== lastCommitted || state.cursor !== lastCursor) {
+    lastCommitted = state.committed;
+    lastCursor = state.cursor;
+    const committed = state.committed;
+    if (committed) {
+      const cursor = Math.max(0, Math.min(committed.length, state.cursor ?? committed.length));
+      if (cursor < committed.length) {
+        committedEl.innerHTML =
+          escapeHtml(committed.slice(0, cursor)) +
+          `<b class="caret inline"></b>` +
+          escapeHtml(committed.slice(cursor));
+      } else {
+        committedEl.textContent = committed;
+      }
     } else {
-      committedEl.textContent = committed;
+      committedEl.innerHTML = `<span class="placeholder">输入文字…</span>`;
     }
-  } else {
-    committedEl.innerHTML = `<span class="placeholder">输入文字…</span>`;
-  }
-  committedEl.scrollTop = committedEl.scrollHeight;
-
-  if (state.preedit) {
-    preeditEl.innerHTML = `<span>${escapeHtml(state.preedit)}</span><b class="caret"></b>`;
-  } else {
-    preeditEl.innerHTML = "";
+    committedEl.scrollTop = committedEl.scrollHeight;
   }
 
-  const modeLabel = state.mode === "chinese" ? "中文" : "English";
+  if (state.preedit !== lastPreedit) {
+    lastPreedit = state.preedit;
+    if (state.preedit) {
+      preeditEl.innerHTML = `<span>${escapeHtml(state.preedit)}</span><b class="caret"></b>`;
+    } else {
+      preeditEl.innerHTML = "";
+    }
+  }
+
+  const modeLabel = state.mode === "chinese" ? "中文" : "英文";
   const layerLabel = state.layer === "letters" ? "字母" : state.layer === "digits" ? "数字" : "符号";
-  const counts =
-    state.mode === "chinese" && state.preedit
-      ? `候选 ${state.counts.candidates}`
-      : state.counts.predictions
-        ? `联想 ${state.counts.predictions}`
-        : "";
+  const counts = state.preedit
+    ? `候选 ${state.counts.candidates}`
+    : state.counts.predictions
+      ? `联想 ${state.counts.predictions}`
+      : "";
   const completions = state.counts.completions ? `补全 ${state.counts.completions}` : "";
-  statusEl.innerHTML = `
+  const statusHtml = `
     <span class="chip mode-${state.mode}">${modeLabel}</span>
     <span class="chip">${layerLabel}</span>
     ${state.shift ? `<span class="chip">ABC</span>` : ""}
@@ -243,47 +287,83 @@ function render(state: Snapshot) {
     ${completions ? `<span class="chip complete">${completions}</span>` : ""}
     ${state.fullpage ? `<span class="chip accent">全页</span>` : ""}
   `;
+  if (statusHtml !== lastStatus) {
+    lastStatus = statusHtml;
+    statusEl.innerHTML = statusHtml;
+  }
 
+  let fontsDirty = false;
+  const poppers: HTMLButtonElement[] = [];
   for (let i = 0; i < 40; i++) {
     const cell = state.cells[i];
-    const el = buttons[i];
-    if (!cell || cell.inert) {
-      el.className = "cell empty";
-      el.disabled = true;
-      el.dataset.action = "";
-      el.querySelector<HTMLElement>(".label")!.textContent = "";
-      el.querySelector<HTMLElement>(".sub")!.textContent = "";
-      el.querySelector<HTMLElement>(".prob")!.style.width = "0%";
-      lastLabels[i] = "";
+    const view = views[i];
+    const empty = !cell || cell.inert;
+    const focused = !empty && i === state.focus;
+
+    if (empty) {
+      if (view.sig !== "empty" || view.baseClass !== "cell empty") {
+        view.button.className = "cell empty";
+        view.button.disabled = true;
+        view.button.dataset.action = "";
+        view.button.setAttribute("aria-label", "");
+        view.button.setAttribute("aria-selected", "false");
+        view.label.textContent = "";
+        view.sub.textContent = "";
+        view.prob.style.width = "0%";
+        view.sig = "empty";
+        view.baseClass = "cell empty";
+        view.focused = false;
+        view.weight = -1;
+        view.kind = "";
+        view.hasSub = false;
+        fontsDirty = true;
+      }
       continue;
     }
 
-    el.disabled = false;
-    el.dataset.action = cell.id;
-    const focused = i === state.focus;
-    el.className = `cell kind-${cell.kind}${focused ? " focus" : ""}`;
-    el.style.setProperty("--p", String(Math.max(0.02, Math.min(1, cell.weight))));
-    el.setAttribute("aria-label", `${cell.label} ${cell.hint}`);
-
-    const labelEl = el.querySelector<HTMLElement>(".label")!;
-    const subEl = el.querySelector<HTMLElement>(".sub")!;
-    const probEl = el.querySelector<HTMLElement>(".prob")!;
-
-    labelEl.textContent = cell.label;
-    subEl.textContent =
-      cell.kind === "candidate" || cell.kind === "association" ? "" : cell.hint;
-    probEl.style.width = `${Math.min(100, Math.round(cell.weight * 140))}%`;
-
-    const signature = `${cell.id}|${cell.label}`;
-    if (lastLabels[i] && lastLabels[i] !== signature) {
-      el.classList.remove("pop");
-      void el.offsetWidth;
-      el.classList.add("pop");
+    const sig = `${cell.id}|${cell.kind}|${cell.label}|${cell.hint}`;
+    const contentChanged = sig !== view.sig;
+    const baseClass = `cell kind-${cell.kind}`;
+    if (baseClass !== view.baseClass) {
+      view.baseClass = baseClass;
+      view.focused = focused;
+      view.button.className = focused ? `${baseClass} focus` : baseClass;
+    } else if (focused !== view.focused) {
+      view.focused = focused;
+      view.button.classList.toggle("focus", focused);
     }
-    lastLabels[i] = signature;
+    if (view.button.disabled) view.button.disabled = false;
+    if (view.button.dataset.action !== cell.id) view.button.dataset.action = cell.id;
+    const selected = focused ? "true" : "false";
+    if (view.button.getAttribute("aria-selected") !== selected) {
+      view.button.setAttribute("aria-selected", selected);
+    }
+
+    if (contentChanged) {
+      if (view.sig !== "empty") poppers.push(view.button);
+      view.sig = sig;
+      view.label.textContent = cell.label;
+      const hasSub =
+        cell.kind !== "candidate" && cell.kind !== "association" && cell.hint !== "";
+      view.sub.textContent = hasSub ? cell.hint : "";
+      view.hasSub = hasSub;
+      view.kind = cell.kind;
+      view.button.setAttribute("aria-label", cell.hint ? `${cell.label} ${cell.hint}` : cell.label);
+      fontsDirty = true;
+    }
+    if (cell.weight !== view.weight) {
+      view.weight = cell.weight;
+      view.button.style.setProperty("--p", String(Math.max(0.02, Math.min(1, cell.weight))));
+      view.prob.style.width = `${Math.min(100, Math.round(cell.weight * 140))}%`;
+    }
   }
 
-  applyFonts();
+  if (poppers.length) {
+    for (const el of poppers) el.classList.remove("pop");
+    void grid.offsetWidth;
+    for (const el of poppers) el.classList.add("pop");
+  }
+  if (fontsDirty) applyFonts();
 
   if (state.event && (state.event.kind === "commit" || state.event.kind === "complete") && state.event.text) {
     toast(`${state.event.kind === "commit" ? "上屏" : "补全"}：${state.event.text}`);
@@ -367,6 +447,7 @@ const keyMap: Record<string, string> = {
 };
 
 window.addEventListener("keydown", (event) => {
+  if (event.ctrlKey || event.altKey || event.metaKey) return;
   const key = keyMap[event.key];
   if (!key) return;
   event.preventDefault();

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import statistics
 import sys
 import time
@@ -29,20 +30,22 @@ sys.path.insert(0, str(ROOT / "proto"))
 sys.path.insert(0, str(ROOT / "proto" / "tools"))
 
 from adapters.context_model import ContextModel  # noqa: E402
+from adapters.english import EnglishBackend, EnglishLexicon, EnglishScoring  # noqa: E402
 from adapters.phrase_store import CompletionStore  # noqa: E402
 from adapters.pinyin_model import PinyinLetterModel  # noqa: E402
 from adapters.rime import RimeBackend  # noqa: E402
 from adapters.rime_bridge import RimeBridge  # noqa: E402
 from adapters.scoring import PinyinScoring  # noqa: E402
 from adapters.setup_user_proto import setup_user_proto  # noqa: E402
-from adapters.suggestions import PhraseSuggestions  # noqa: E402
-from app.session import Session  # noqa: E402
+from adapters.suggestions import NullSuggestions, PhraseSuggestions  # noqa: E402
+from app.session import ModeServices, Session  # noqa: E402
 from core import Layer, Mode  # noqa: E402
 from core.layers import DIGIT_CELLS, PUNCTUATION_WEIGHTS, SYMBOLS  # noqa: E402
 
 import eval_sentences as ev  # noqa: E402
 
 CORPUS = Path(__file__).resolve().parent / "corpus" / "experience.tsv"
+ASCII_WORD = re.compile(r"[A-Za-z]+")
 
 
 class TimedDriver(ev.Driver):
@@ -95,18 +98,39 @@ def type_content(
 
         state = session.state
         if char.isascii() and char.isalpha():
+            word = ASCII_WORD.match(target, len(session.text)).group(0)  # type: ignore[union-attr]
             if state.mode is not Mode.ENGLISH:
                 driver.go_tracked("fn:mode", "other")
             if session.state.layer is not Layer.LETTERS:
                 driver.go_tracked("fn:letters", "other")
-            upper = char.isupper()
-            if session.state.shift != upper:
-                driver.go_tracked("fn:shift", "other")
-            if not driver.go_tracked(f"letter:{char.lower()}", "letter"):
-                notes.append(f"letter key {char!r} missing")
-                break
-            if not session.text.endswith(char):
-                notes.append(f"expected {char!r}, got {session.text!r}")
+            for letter in word:
+                upper = letter.isupper()
+                if session.state.shift != upper:
+                    if not driver.go_tracked("fn:shift", "other"):
+                        notes.append("shift key missing")
+                        return False, notes
+                if not driver.go_tracked(f"letter:{letter.lower()}", "letter"):
+                    notes.append(f"letter key {letter!r} missing")
+                    return False, notes
+            if session.facts.composition.preedit.lower() != word.lower():
+                notes.append(
+                    f"preedit {session.facts.composition.preedit!r} != {word!r}"
+                )
+                return False, notes
+            if ev.select_candidate(driver, word) is None:
+                notes.append(f"no candidate for {word!r}")
+                return False, notes
+            if not session.text.endswith(word):
+                notes.append(f"committed {session.text[-8:]!r} not {word!r}")
+                return False, notes
+            continue
+
+        if char == " ":
+            # Keep English mode: the space separates two English words and the
+            # next-word predictions must survive it.
+            driver.go_tracked("fn:space", "other")
+            if not session.text.endswith(" "):
+                notes.append("space missing")
                 break
             continue
 
@@ -136,13 +160,6 @@ def type_content(
                 break
             if not session.text.endswith(char):
                 notes.append(f"committed {session.text[-3:]!r} not {char!r}")
-                break
-            continue
-
-        if char == " ":
-            driver.go_tracked("fn:space", "other")
-            if not session.text.endswith(" "):
-                notes.append("space missing")
                 break
             continue
 
@@ -209,6 +226,7 @@ def run(
     setup_user_proto()
     model = PinyinLetterModel.from_dict()
     context = ContextModel.load()
+    english = EnglishLexicon.from_data()
     provider = PhraseSuggestions(
         CompletionStore(history_path=None, load_history=False)
     )
@@ -220,9 +238,18 @@ def run(
             sid = bridge.create_session()
             try:
                 session = Session(
-                    backend=RimeBackend(bridge, sid),
-                    scoring=PinyinScoring(model, context),
-                    provider=provider,
+                    services={
+                        Mode.CHINESE: ModeServices(
+                            backend=RimeBackend(bridge, sid),
+                            scoring=PinyinScoring(model, context),
+                            provider=provider,
+                        ),
+                        Mode.ENGLISH: ModeServices(
+                            backend=EnglishBackend(english),
+                            scoring=EnglishScoring(english),
+                            provider=NullSuggestions(),
+                        ),
+                    }
                 )
                 driver = TimedDriver(session)
                 started = time.perf_counter()

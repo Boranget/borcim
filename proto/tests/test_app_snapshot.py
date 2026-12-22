@@ -12,9 +12,9 @@ if str(PROTO) not in sys.path:
 if str(PROTO / "tests") not in sys.path:
     sys.path.insert(0, str(PROTO / "tests"))
 
-from app.session import Session  # noqa: E402
+from app.session import ModeServices, Session  # noqa: E402
 from app.snapshot import snapshot  # noqa: E402
-from core import Click  # noqa: E402
+from core import Click, Mode  # noqa: E402
 from fakes import FakeBackend, FakeProvider, FakeScoring  # noqa: E402
 
 WORDS = {"ni": ("你", "尼")}
@@ -22,9 +22,18 @@ WORDS = {"ni": ("你", "尼")}
 
 def build() -> Session:
     return Session(
-        backend=FakeBackend(words=WORDS),
-        scoring=FakeScoring(),
-        provider=FakeProvider(),
+        services={
+            Mode.CHINESE: ModeServices(
+                backend=FakeBackend(words=WORDS),
+                scoring=FakeScoring(),
+                provider=FakeProvider(),
+            ),
+            Mode.ENGLISH: ModeServices(
+                backend=FakeBackend(words={"hi": ("hi",)}),
+                scoring=FakeScoring(),
+                provider=FakeProvider(),
+            ),
+        }
     )
 
 
