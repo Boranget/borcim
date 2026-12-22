@@ -1,30 +1,39 @@
-"""Character-level pinyin letter model built from the Luna Pinyin dictionary.
+"""Character-level pinyin letter model built from a Rime dictionary and lexicon.
 
 Given the raw preedit (e.g. ``"nih"``) we want a probability distribution over
-the next typed letter. The luna_pinyin dictionary already contains ~70k
-``text <tab> code`` rows, so instead of shipping a separate corpus we count
-transitions over all codes:
+the next typed letter.  Two local sources are counted:
 
-    for code in codes:
-        for i, ch in enumerate(code):
-            counts[code[:i]][ch] += weight
+* ``luna_pinyin.dict.yaml`` covers every syllable and its continuations;
+* ``proto/data/vocab.json.gz`` adds modern weighted words (including words the
+  dictionary lacks, such as 这个/你好/中国), so a complete syllable can also
+  predict the first letter of the next syllable instead of only extending
+  itself.
 
-The result is a compact prefix trie of counts. It captures the fact that after
-``n`` an ``i`` is likely, after ``ni`` an ``h``/``a``/``u`` is likely, and so on.
+Counts are keyed by the typed letter prefix.  A token boundary keeps its own
+``follows`` table so ``zhe`` can offer both ``n`` (zhen) and the next-syllable
+initials of 这个/这样/这里.  This is intentionally not a language model: it is
+only a positional prior for the bubble grid.
 
-This is intentionally not a language model. It is only a positional prior for
-the bubble grid: it decides which letters are worth putting near the focus.
+    for each word's code tokens:
+        within-syllable transitions -> counts[prefix][next]
+        token boundaries             -> follows[prefix][next] and STOP
 """
 
 from __future__ import annotations
 
+import gzip
+import json
 import math
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Optional
 
 DEFAULT_DICT = Path(__file__).resolve().parents[2] / "rime" / "data" / "luna_pinyin.dict.yaml"
+DEFAULT_VOCAB = Path(__file__).resolve().parents[1] / "data" / "vocab.json.gz"
+# Only modern high-frequency words are needed for letter transitions; the
+# full lexicon has 200k weight-1 domain names that would mostly add noise.
+VOCAB_LIMIT = 60000
 
 # Pseudo transition that means "the word can end here". Word endings contribute
 # no letters, so without an explicit stop event a prefix that is already a
@@ -38,6 +47,17 @@ STOP = "\x00"
 # A modest prior makes a fully segmented word win over a speculative letter,
 # which is what Enter should mean after the user finishes typing.
 STOP_WEIGHT = 3.5
+
+# When only a few phrase rows continue after a boundary, trust the global
+# next-syllable initial prior until the local counts have this much weight.
+FOLLOW_SMOOTH = 25.0
+
+# At a complete syllable, the next key can either continue that syllable
+# (zhe -> n for zhen) or start the next syllable of a word (zhe -> j for
+# zhejian).  Single-character frequencies make the first kind look far more
+# common than it is while someone is typing a whole word; mix the cross-
+# syllable follow distribution in with this preference when both exist.
+FOLLOW_PREFERENCE = 0.35
 
 # English fallback: roughly the letter frequencies of everyday English text.
 _ENGLISH = {
@@ -62,6 +82,11 @@ class PinyinLetterModel:
     """Prefix -> next-letter distribution, trained from a Rime dictionary."""
 
     counts: dict[str, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
+    # Transitions from a complete token boundary into the next token.  Kept
+    # apart from ``counts`` so complete syllables can favour a new syllable.
+    follows: dict[str, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
+    # Initial-letter counts of all non-first syllables (the follow prior).
+    follow_starts: Counter[str] = field(default_factory=Counter)
     syllables: set[str] = field(default_factory=set)
     max_depth: int = 0
     # First letter of a word/syllable.  This is the distribution the keyboard
@@ -76,8 +101,54 @@ class PinyinLetterModel:
     # reading listed first (我 e 0%) never wins over the common one (我 wo 100%).
     initial_weight: dict[str, float] = field(default_factory=dict)
 
+    @staticmethod
+    def _tokens(code: str) -> list[str]:
+        return [
+            token.lower()
+            for token in code.replace("'", " ").split()
+            if token.isascii() and token.isalpha()
+        ]
+
+    def _learn(self, tokens: list[str], weight: float) -> None:
+        if not tokens:
+            return
+        self.syllables.update(tokens)
+        joined = "".join(tokens)
+        self.max_depth = max(self.max_depth, len(joined))
+        pos = 0
+        for ti, token in enumerate(tokens):
+            for j, ch in enumerate(token):
+                if ti > 0 and j == 0:
+                    # The first letter of a later token is recorded in
+                    # ``follows`` instead, so the two distributions never
+                    # double-count the same transition.
+                    continue
+                self.counts[joined[: pos + j]][ch] += weight
+            pos += len(token)
+            # Every token boundary can end a word, and (when another token
+            # follows) can start the next syllable.
+            self.counts[joined[:pos]][STOP] += weight * STOP_WEIGHT
+            if ti + 1 < len(tokens):
+                letter = tokens[ti + 1][0]
+                self.follows[joined[:pos]][letter] += weight
+                self.follow_starts[letter] += weight
+
+    def add_words(self, entries: list[tuple[str, str, float]], limit: int) -> None:
+        """Learn modern word transitions; ``weight`` is compressed by sqrt."""
+        for _text, code, count in entries[:limit]:
+            tokens = self._tokens(code)
+            if tokens and tokens[0][0].isalpha():
+                self.starts[tokens[0][0]] += math.sqrt(max(count, 1.0))
+            self._learn(tokens, math.sqrt(max(count, 1.0)))
+
     @classmethod
-    def from_dict(cls, path: Path = DEFAULT_DICT) -> "PinyinLetterModel":
+    def from_dict(
+        cls,
+        path: Path = DEFAULT_DICT,
+        *,
+        vocab: Optional[Path] = DEFAULT_VOCAB,
+        vocab_limit: int = VOCAB_LIMIT,
+    ) -> "PinyinLetterModel":
         model = cls()
         if not path.exists():
             return model
@@ -101,10 +172,9 @@ class PinyinLetterModel:
                 except ValueError:
                     weight = 1.0
 
-            tokens = code.replace("'", " ").split()
-            model.syllables.update(t for t in tokens if t.isalpha())
-            if tokens and tokens[0].isalpha():
-                initial = tokens[0][0].lower()
+            tokens = model._tokens(code)
+            if tokens:
+                initial = tokens[0][0]
                 model.starts[initial] += weight
                 if text:
                     ch = text[0]
@@ -119,52 +189,84 @@ class PinyinLetterModel:
                         # comparable with the readings above, so they only fill
                         # characters that have no single-character row.
                         model.initials.setdefault(ch, initial)
-            joined = "".join(tokens)
-            model.max_depth = max(model.max_depth, len(joined))
-            for i, ch in enumerate(joined):
-                if ch.isalpha():
-                    model.counts[joined[:i]][ch.lower()] += weight
-            # A syllable boundary is a place where a word may end, so add a
-            # stop event for every token boundary (including the final one).
-            pos = 0
-            for token in tokens:
-                pos += len(token)
-                model.counts[joined[:pos]][STOP] += weight * STOP_WEIGHT
+            model._learn(tokens, weight)
 
+        if vocab is not None and vocab.exists():
+            with gzip.open(vocab, "rt", encoding="utf-8") as fh:
+                payload = json.load(fh)
+            entries = payload.get("entries", [])
+            if entries:
+                model.add_words(entries, vocab_limit)
         return model
 
-    def _counter(self, prefix: str) -> Optional[Counter[str]]:
+    def _counters(
+        self, prefix: str
+    ) -> tuple[Optional[Counter[str]], Optional[Counter[str]]]:
         prefix = "".join(ch for ch in prefix.lower() if ch.isalpha())
-        counter = self.counts.get(prefix)
-        if not counter:
-            # Back off to the longest known suffix, so a typo does not flatten
-            # the whole keyboard.
-            for cut in range(1, min(len(prefix), self.max_depth) + 1):
-                counter = self.counts.get(prefix[cut:])
-                if counter:
-                    break
-        return counter
+        for cut in range(0, min(len(prefix), self.max_depth) + 1):
+            key = prefix[cut:]
+            counter = self.counts.get(key)
+            follow = self.follows.get(key)
+            if counter or follow:
+                return counter, follow
+        return None, None
+
+    def _start_dist(self) -> dict[str, float]:
+        base = {ch: v / 100.0 for ch, v in _ENGLISH.items()}
+        total = sum(self.starts.values())
+        if total <= 0:
+            return base
+        empirical = {ch: self.starts.get(ch, 0) / total for ch in base}
+        return empirical
+
+    def _follow_prior(self) -> dict[str, float]:
+        base = {ch: v / 100.0 for ch, v in _ENGLISH.items()}
+        total = sum(self.follow_starts.values())
+        if total <= 0:
+            return self._start_dist()
+        empirical = {ch: self.follow_starts.get(ch, 0) / total for ch in base}
+        return _smooth(empirical, base, 0.08)
 
     def next_probs(self, prefix: str) -> dict[str, float]:
         """Distribution over ``a``..``z`` after ``prefix``."""
         base = {ch: v / 100.0 for ch, v in _ENGLISH.items()}
-        counter = self._counter(prefix)
-        if not counter:
+        counter, follow = self._counters(prefix)
+        letters = sum(v for k, v in (counter or {}).items() if k != STOP)
+        follows = sum(follow.values()) if follow else 0.0
+        if letters <= 0 and follows <= 0:
             return _smooth(base, base, 0.0)
 
-        total = sum(v for k, v in counter.items() if k != STOP)
-        if total <= 0:
-            return _smooth(base, base, 0.0)
-        empirical = {ch: counter.get(ch, 0) / total for ch in base}
-        return _smooth(empirical, base)
+        cont_dist: Optional[dict[str, float]] = None
+        if letters > 0 and counter is not None:
+            empirical = {ch: counter.get(ch, 0) / letters for ch in base}
+            cont_dist = _smooth(empirical, base)
+
+        follow_dist: Optional[dict[str, float]] = None
+        if follows > 0 and follow is not None:
+            empirical = {ch: follow.get(ch, 0) / follows for ch in base}
+            prior = self._follow_prior()
+            trust = follows / (follows + FOLLOW_SMOOTH)
+            follow_dist = {
+                ch: trust * empirical.get(ch, 0.0) + (1.0 - trust) * prior.get(ch, 0.0)
+                for ch in base
+            }
+
+        if follow_dist is None:
+            assert cont_dist is not None
+            return cont_dist
+        if cont_dist is None:
+            return follow_dist
+        weight = FOLLOW_PREFERENCE
+        return {
+            ch: weight * follow_dist.get(ch, 0.0)
+            + (1.0 - weight) * cont_dist.get(ch, 0.0)
+            for ch in base
+        }
 
     def start_probs(self) -> dict[str, float]:
         """Distribution over the first letter of a new word."""
         base = {ch: v / 100.0 for ch, v in _ENGLISH.items()}
-        total = sum(self.starts.values())
-        if total <= 0:
-            return dict(base)
-        empirical = {ch: self.starts.get(ch, 0) / total for ch in base}
+        empirical = self._start_dist()
         return _smooth(empirical, base, 0.04)
 
     def initial_of(self, text: str) -> Optional[str]:
@@ -175,10 +277,11 @@ class PinyinLetterModel:
 
     def stop_prob(self, prefix: str) -> float:
         """Probability that the word ends with ``prefix`` instead of continuing."""
-        counter = self._counter(prefix)
-        if not counter:
+        counter, follow = self._counters(prefix)
+        if counter is None:
             return 0.0
         letters = sum(counter.get(ch, 0.0) for ch in _ENGLISH)
+        letters += sum(follow.values()) if follow else 0.0
         stop = counter.get(STOP, 0.0)
         if letters + stop <= 0:
             return 0.0

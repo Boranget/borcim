@@ -61,7 +61,7 @@ BI_ROWS = 10_000
 
 def char_initials():
     """Character -> dominant pinyin initial, from RIME's dictionary."""
-    table = dict(PinyinLetterModel.from_dict().initials)
+    table = dict(PinyinLetterModel.from_dict(vocab=None).initials)
 
     try:
         from pypinyin import Style, lazy_pinyin

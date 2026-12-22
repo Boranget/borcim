@@ -182,34 +182,58 @@ def source_of(session: Session):
     return session.facts.composition.source
 
 
+def _reveal_candidate(driver: Driver, index: int) -> bool:
+    session = driver.session
+    while find(session, f"cand:{index}") is None:
+        if isinstance(session.state.view, FullPage):
+            return False
+        source = source_of(session)
+        if session.state.reveal >= 22 and len(source) > 22:
+            if not driver.go_tracked("fn:fullpage", "candidate"):
+                return False
+        elif not driver.go_tracked("fn:expand", "candidate"):
+            return False
+    return True
+
+
+def _select_from_pages(driver: Driver, match) -> bool:
+    """Find ``match`` on the current RIME page, paging forward if needed."""
+    session = driver.session
+    while True:
+        source = source_of(session)
+        index = next((i for i, c in enumerate(source) if match(c.text)), None)
+        if index is not None:
+            if not _reveal_candidate(driver, index):
+                return False
+            return driver.go_tracked(f"cand:{index}", "candidate")
+        if not isinstance(session.state.view, FullPage):
+            source = source_of(session)
+            if session.state.reveal >= 22 and len(source) > 22:
+                moved = driver.go_tracked("fn:fullpage", "candidate")
+            else:
+                moved = driver.go_tracked("fn:expand", "candidate")
+            if not moved:
+                return False
+            continue
+        if find(session, "fn:page_next") is None:
+            return False
+        if not driver.go_tracked("fn:page_next", "candidate"):
+            return False
+
+
 def select_candidate(driver: Driver, text: str) -> str | None:
     """Choose the RIME candidate that is exactly ``text`` (or starts with it)."""
     session = driver.session
-    source = source_of(session)
-    index = next((i for i, c in enumerate(source) if c.text == text), None)
-    if index is None:
-        index = next((i for i, c in enumerate(source) if c.text.startswith(text)), None)
-    if index is None:
-        return None
-
-    while find(session, f"cand:{index}") is None:
-        if isinstance(session.state.view, FullPage):
-            if not driver.go_tracked("fn:page_next", "candidate"):
-                return None
-            if find(session, f"cand:{index}") is None:
-                return None
-            break
-        if session.state.reveal >= 22 and len(source) > 22:
-            if not driver.go_tracked("fn:fullpage", "candidate"):
-                return None
-        else:
-            if not driver.go_tracked("fn:expand", "candidate"):
-                return None
-        source = source_of(session)
-
-    if not driver.go_tracked(f"cand:{index}", "candidate"):
-        return None
-    return text
+    if _select_from_pages(driver, lambda candidate: candidate == text):
+        return text
+    # Exact candidates can sit on a later RIME page (single rare characters);
+    # only when no page has one, fall back to a candidate starting with it.
+    while find(session, "fn:page_prev") is not None:
+        if not driver.go_tracked("fn:page_prev", "candidate"):
+            return None
+    if _select_from_pages(driver, lambda candidate: candidate.startswith(text)):
+        return text
+    return None
 
 
 def accept_suggestion(driver: Driver, target: str) -> tuple[str, str, str] | None:

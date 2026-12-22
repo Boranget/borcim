@@ -44,6 +44,19 @@ class TestPinyinModel(unittest.TestCase):
         self.assertTrue(set(self.model.start_probs()) <= set("abcdefghijklmnopqrstuvwxyz"))
         self.assertGreaterEqual(len(self.model.initials), 5000)
 
+    def test_modern_words_teach_next_syllable_initials(self) -> None:
+        # ``zhong`` cannot extend into another syllable, so its next letter
+        # comes from the next syllable: 中国/中... The old dictionary-only
+        # counts missed modern phrases and put g far down the grid.
+        self.assertGreater(self.model.next_probs("zhong")["g"], 0.1)
+
+    def test_complete_syllable_keeps_both_continuation_and_next_word(self) -> None:
+        # ``zhe`` can become zhen (n) or start 这个/这样/这里 (g/y/l).
+        probs = self.model.next_probs("zhe")
+        self.assertGreater(probs["n"], 0.3)
+        self.assertGreater(probs["g"], 0.02)
+        self.assertGreater(self.model.follows["zhe"]["g"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

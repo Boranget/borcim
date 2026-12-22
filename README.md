@@ -236,6 +236,12 @@ cost(action, cell) =
   「当前 composition 是什么」，不问 keysym 或菜单页。
 - `adapters/scoring.py` 提供字母权重和候选上下文加权：拼音内部用音节前缀模型，
   preedit 为空时用上下文模型 + 词首分布。
+- `adapters/pinyin_model.py` 同时从 `luna_pinyin.dict.yaml` 和
+  `proto/data/vocab.json.gz` 的前 6 万高频词学习字母转移，并把「音节内继续写」
+  与「开始下一个音节」分开计数：打 `zhe` 时既保留 `n`（zhen），也给 `g/y/x`
+  （这个 / 这样 / 这些）权重（跨音节跟随占 35%，在逐字选候选与整词连续输入之间
+  取平衡）；`zhong` 这种不能再延长的音节直接按下一音节首字母排序，`g`（中国）在前列，
+  而不是被英文默认频率压到很后面。
 - `adapters/suggestions.py` 把短语库和本机历史变成 `SuggestionProvider`。
 - `adapters/ai.py` 把 Qwen 的后台结果映射回请求时的 token。
 - `proto/adapters/setup_user_proto.py` 启动时把词库展开到
@@ -281,7 +287,7 @@ proto/ports/
   composition.py  CompositionBackend / SuggestionProvider / ScoringModel
 proto/adapters/
   rime.py / rime_bridge.py      RIME 后端与 ctypes 桥
-  scoring.py / pinyin_model.py  音节前缀 + 词首字母
+  scoring.py / pinyin_model.py  音节前缀 + 词首字母 + 现代词转移
   context_model.py              上 1–2 字 -> 下一个字的首字母分布
   phrase_store.py / suggestions.py  短语库 + 历史 -> Suggestion
   qwen.py / ai.py               Qwen ONNX 异步补全 + token 映射
@@ -349,10 +355,14 @@ models/                            本地 ONNX 模型（git 忽略）
 4. **补全策略。** 短语库、RIME 联想、Qwen 统一成带来源和置信度的建议，由同一个
    投影规则竞争格子；AI 永远不抢焦点。
 5. **可访问性与稳定性。** 遥控器长按、连续方向键、断线重连、低端盒子的帧率。
+6. **英文输入体验。** English 模式目前只按字母直接上屏并做字母概率布局；
+   还需要像手机英文输入法一样补上输入中的单词候选、上屏后的下一词联想、
+   拼写纠错，以及 `wifi` / `hdmi` / `app` 等 TV 高频英文词。
 
 ## 已知限制
 
 - 补全只覆盖短语库和本机历史里有的句子；库外句子仍要逐字母打。
+- 英文模式目前没有单词候选、下一词联想或拼写纠错；只在概率布局里调整字母权重。
 - 词级上下文只预测下一个字的首字母；同音字候选还没有词级重排。
 - 0.5B 模型命中率有限，延迟以秒计；它只是偶尔省一个词的辅助源。
 - 联想来自 RIME predict，是静态 n-gram；补全与联想的排序还没学习。
