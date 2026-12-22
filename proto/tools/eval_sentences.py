@@ -169,7 +169,7 @@ class Driver:
 
 
 def chinese_char(text: str) -> bool:
-    return "\u4e00" <= text <= "\u9fff"
+    return "\u4e00" <= text <= "\u9fff" or text == "〇"
 
 
 def pinyin_of(char: str) -> str:
@@ -249,13 +249,11 @@ def type_sentence(
 ) -> tuple[bool, Driver, list[str]]:
     driver = Driver(session)
     notes: list[str] = []
-    for char in target:
+    while len(session.text) < len(target):
         if not target.startswith(session.text):
             notes.append(f"diverged at {session.text!r}")
             break
-        remaining = target[len(session.text):]
-        if not remaining:
-            break
+        char = target[len(session.text)]
 
         if progress := accept_suggestion(driver, target):
             kind, text, source = progress

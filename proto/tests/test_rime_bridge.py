@@ -43,6 +43,27 @@ class TestRimeBridge(unittest.TestCase):
         texts = [c.text for c in ctx.candidates]
         self.assertIn("你", texts, f"candidates were: {texts}")
 
+    def test_common_single_char_outranks_rare_cjk(self) -> None:
+        """The wrapper table must use the preset vocabulary for single chars.
+
+        Without ``use_preset_vocabulary: true`` every single-character entry
+        has weight 0, so RIME orders them by table position and rare CJK
+        extension characters can sit above everyday words (for example
+        ``qing`` used to put 请 at index 65).
+        """
+        config = (PROTO / "config" / "luna_pinyin.borcim.dict.yaml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("use_preset_vocabulary: true", config.splitlines())
+        self.bridge.type_text(self.sid, "qing")
+        texts = [
+            c.text for c in self.bridge.get_context(self.sid).candidates
+        ]
+        self.assertIn("请", texts)
+        self.assertLess(
+            texts.index("请"), 10, f"请 ranked too low for qing: {texts[:15]}"
+        )
+
     def test_page_size_fits_fullpage(self) -> None:
         # A full page of candidates plus 收起 / 下一页 / 上一页 must fit in the
         # 40-cell grid, or paging skips candidates.

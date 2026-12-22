@@ -1,0 +1,110 @@
+# target	tag	source
+我想看新闻联播	tv:video	own
+帮我找一部喜剧电影	tv:video	own
+把声音调大一点	tv:control	own
+返回主界面	tv:control	own
+这个演员叫什么名字	tv:info	own
+搜索周杰伦的歌	tv:music	own
+明天会下雨吗	tv:weather	own
+今天空气质量怎么样	tv:weather	own
+附近有什么好吃的	tv:local	own
+打开哔哩哔哩	tv:app	own
+登录爱奇艺	tv:app	own
+我想看最近热播的电视剧	tv:video	own
+把客厅的灯关掉	tv:smart-home	own
+帮我定一个明天早上七点的闹钟	tv:assistant	own
+请提醒我下午三点开会	tv:assistant	own
+把刚才看的那个电影加入收藏	tv:video	own
+切换到高清频道	tv:control	own
+播放小猪佩奇	tv:kids	own
+我马上到家了	chat:daily	own
+今天加班晚点回去	chat:daily	own
+周末一起去看电影吧	chat:daily	own
+孩子作业写完了吗	chat:family	own
+记得带伞	chat:daily	own
+妈妈生日快乐	chat:family	own
+咱们晚上吃什么	chat:daily	own
+路上注意安全	chat:daily	own
+北京大学	name:place	own
+上海迪士尼乐园	name:place	own
+王小明	name:person	own
+张桂梅	name:person	own
+杭州西湖	name:place	own
+成都大熊猫繁育研究基地	name:place	own
+微信	name:brand	own
+支付宝	name:brand	own
+王者荣耀	name:game	own
+清华大学	name:school	own
+今天气温二十五度。	punct:number	own
+我买了三斤苹果，一共十五块钱。	punct:number	own
+请问，洗手间在哪里？	punct:chat	own
+好的，我知道了！	punct:chat	own
+这个多少钱？	punct:chat	own
+二〇二六年十二月二十二日	number:date	own
+打开wifi	mixed:english	own
+连接蓝牙5.0	mixed:digit	own
+播放mp3音乐	mixed:english	own
+查一下nba比分	mixed:english	own
+用iphone拍照	mixed:english	own
+把空调调到26度	mixed:digit	own
+打开哔哩哔哩app	mixed:english	own
+我今天去上班	ext:function-word	metasequoiaime/chinese-ime-lm sentences-v1
+他们正在开会	ext:function-word	metasequoiaime/chinese-ime-lm sentences-v1
+这是一个好主意	ext:function-word	metasequoiaime/chinese-ime-lm sentences-v1
+我明天早来公司	ext:function-word	metasequoiaime/chinese-ime-lm sentences-v1
+请你帮我看看	ext:function-word	metasequoiaime/chinese-ime-lm sentences-v1
+他把书放在桌子上	ext:function-word	metasequoiaime/chinese-ime-lm sentences-v1
+我的手机没电了	ext:function-word	metasequoiaime/chinese-ime-lm sentences-v1
+这个问题很重要	ext:function-word	metasequoiaime/chinese-ime-lm sentences-v1
+我们一起吃饭吧	ext:function-word	metasequoiaime/chinese-ime-lm sentences-v1
+你昨天去哪里了	ext:function-word	metasequoiaime/chinese-ime-lm sentences-v1
+现在几点钟	ext:seg-ambiguity	metasequoiaime/chinese-ime-lm sentences-v1
+我要去香港	ext:seg-ambiguity	metasequoiaime/chinese-ime-lm sentences-v1
+他是工程师	ext:seg-ambiguity	metasequoiaime/chinese-ime-lm sentences-v1
+这件衣服很漂亮	ext:seg-ambiguity	metasequoiaime/chinese-ime-lm sentences-v1
+我们学习汉语	ext:seg-ambiguity	metasequoiaime/chinese-ime-lm sentences-v1
+请问洗手间在哪里	ext:seg-ambiguity	metasequoiaime/chinese-ime-lm sentences-v1
+今天天气很好	ext:seg-ambiguity	metasequoiaime/chinese-ime-lm sentences-v1
+他的英语水平很高	ext:seg-ambiguity	metasequoiaime/chinese-ime-lm sentences-v1
+我买了一本书	ext:seg-ambiguity	metasequoiaime/chinese-ime-lm sentences-v1
+这个城市很大	ext:seg-ambiguity	metasequoiaime/chinese-ime-lm sentences-v1
+我们需要更多时间	ext:seg-ambiguity	metasequoiaime/chinese-ime-lm sentences-v1
+请帮我打印这个	ext:seg-ambiguity	metasequoiaime/chinese-ime-lm sentences-v1
+他正在写作业	ext:homophone	metasequoiaime/chinese-ime-lm sentences-v1
+我们要研究这个方案	ext:homophone	metasequoiaime/chinese-ime-lm sentences-v1
+这本书很有意思	ext:homophone	metasequoiaime/chinese-ime-lm sentences-v1
+他已经到家了	ext:homophone	metasequoiaime/chinese-ime-lm sentences-v1
+我们明天开始	ext:homophone	metasequoiaime/chinese-ime-lm sentences-v1
+请你再说一遍	ext:homophone	metasequoiaime/chinese-ime-lm sentences-v1
+这件事情很难办	ext:homophone	metasequoiaime/chinese-ime-lm sentences-v1
+他的工作非常忙	ext:homophone	metasequoiaime/chinese-ime-lm sentences-v1
+我们应该早一点去	ext:homophone	metasequoiaime/chinese-ime-lm sentences-v1
+这个地方我没来过	ext:homophone	metasequoiaime/chinese-ime-lm sentences-v1
+他们在讨论技术问题	ext:homophone	metasequoiaime/chinese-ime-lm sentences-v1
+我们需要提高效率	ext:homophone	metasequoiaime/chinese-ime-lm sentences-v1
+三百五十九块钱	ext:number-measure	metasequoiaime/chinese-ime-lm sentences-v1
+我买两瓶水	ext:number-measure	metasequoiaime/chinese-ime-lm sentences-v1
+这里有三个人	ext:number-measure	metasequoiaime/chinese-ime-lm sentences-v1
+他住了三天	ext:number-measure	metasequoiaime/chinese-ime-lm sentences-v1
+一共一千二百元	ext:number-measure	metasequoiaime/chinese-ime-lm sentences-v1
+我们开了两小时会	ext:number-measure	metasequoiaime/chinese-ime-lm sentences-v1
+张伟去年去了杭州	ext:name-place	metasequoiaime/chinese-ime-lm sentences-v1
+李明在北京工作	ext:name-place	metasequoiaime/chinese-ime-lm sentences-v1
+王芳是我的同事	ext:name-place	metasequoiaime/chinese-ime-lm sentences-v1
+他们从上海来的	ext:name-place	metasequoiaime/chinese-ime-lm sentences-v1
+我想去成都看看	ext:name-place	metasequoiaime/chinese-ime-lm sentences-v1
+张敏明天回广州	ext:name-place	metasequoiaime/chinese-ime-lm sentences-v1
+我们需要再认真地考虑一下	ext:long-sentence	metasequoiaime/chinese-ime-lm sentences-v1
+这个项目的进度非常顺利	ext:long-sentence	metasequoiaime/chinese-ime-lm sentences-v1
+他们正在准备下年的计划	ext:long-sentence	metasequoiaime/chinese-ime-lm sentences-v1
+我们应该把这个问题解决掉	ext:long-sentence	metasequoiaime/chinese-ime-lm sentences-v1
+今天下午的会议推迟到明天	ext:long-sentence	metasequoiaime/chinese-ime-lm sentences-v1
+这份文件需要经理签字后才能发出	ext:long-sentence	metasequoiaime/chinese-ime-lm sentences-v1
+我们每天都要检查系统的运行状态	ext:long-sentence	metasequoiaime/chinese-ime-lm sentences-v1
+他在公司工作了三年多	ext:long-sentence	metasequoiaime/chinese-ime-lm sentences-v1
+好的知道了	ext:short-phrase	metasequoiaime/chinese-ime-lm sentences-v1
+没问题交给我	ext:short-phrase	metasequoiaime/chinese-ime-lm sentences-v1
+谢谢你的帮助	ext:short-phrase	metasequoiaime/chinese-ime-lm sentences-v1
+明天见	ext:short-phrase	metasequoiaime/chinese-ime-lm sentences-v1
+请稍等	ext:short-phrase	metasequoiaime/chinese-ime-lm sentences-v1
+我马上到	ext:short-phrase	metasequoiaime/chinese-ime-lm sentences-v1

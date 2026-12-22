@@ -252,6 +252,11 @@ RIME 要点：
   `rime/user_proto/` 里。
 - `predictor/max_iterations: 0` 才允许连续联想；设成 `1` 只会联想一步。
   词库里没有后续的词（比如“一个”后面没有条目）时，联想会自然停止。
+- 包装词库 `luna_pinyin.borcim.dict.yaml` 必须带 `use_preset_vocabulary: true`。
+  否则 `luna_pinyin` 里的单字权重都是 0，RIME 会按词库文件顺序排列，生僻的
+  CJK 扩展字会排到“请 / 李 / 英 / 现”等常用字前面（`qing` 的“请”曾排第 66 位，
+  下标 65）。
+  打开后按 `essay.txt` 的预设词频定序，`qing` 前三为“情 / 请 / 清”。
 - 联想只跟随 RIME 最后提交的那一段：退格已上屏文字、接受短语补全或
   `SetContext` 换文本后，只有正文仍以那段结尾才显示联想，否则收起旧联想，
   避免出现和正文对不上的气泡。后端会记住本次会话里每段已提交文字对应的
@@ -301,6 +306,13 @@ models/                            本地 ONNX 模型（git 忽略）
 
 - `proto/tools/eval_sentences.py`：模拟用户知道目标句子，能接上的补全/联想就接受，
   否则逐字母打拼音；统计五键成本（`--baseline` 关掉短语补全）。
+- `proto/tools/eval_experience.py`：在混合语料
+  `proto/tools/corpus/experience.tsv` 上模拟真实五键体验，统计通过率、每字按键、
+  字母/候选/联想/功能方向键分布及每次 dispatch 延迟。语料含 49 条自拟 TV 遥控、
+  聊天、专名、数字标点、中英混合句子，以及 `metasequoiaime/chinese-ime-lm`
+  的 60 句公开评测集；`--only tv:,chat:` 可按标签筛选，`--json` 输出明细。
+  目前全部 109 句通过（60/60 外部集 + 49/49 混合集），约 8.1 键/字（含方向键与
+  Enter），进程内 dispatch 中位约 8.6 ms、p95 约 22 ms。
 - `proto/tools/eval_first_letters.py`：每个词首字母排第几、要几次方向键。
 - `proto/tools/eval_layout.py`：每次按键后网格 churn、动作移动、焦点位移。
 - `proto/tools/eval_llm.py`：小模型在真实停顿处的命中率/延迟。
