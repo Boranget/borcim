@@ -100,6 +100,17 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(result.keys, 1)
         self.assertEqual(result.digit_keys, 1)
 
+    def test_digit_and_symbol_scenarios_check_clean_controls_on_fake_session(self) -> None:
+        @contextlib.contextmanager
+        def make_user():
+            yield uv.User(uv.ViewConnection(build()))
+
+        for name in ("digit-layer", "t9-symbols"):
+            with self.subTest(scenario=name):
+                result = uv.run_scenario(uv.SCENARIOS_BY_NAME[name], make_user)
+                self.assertTrue(result.ok, result.error)
+                self.assertIn("layer", result.final)
+
     def test_failed_scenario_reports_error_trace_and_final_state(self) -> None:
         def fail(user: uv.User) -> None:
             user.notes.append("about to fail")

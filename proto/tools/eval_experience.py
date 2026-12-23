@@ -145,13 +145,12 @@ def type_content(
                 print(f"    {kind} +{text!r} ({source}) -> {session.text!r}")
             continue
 
-        state = session.state
         if char.isascii() and char.isalpha():
             word = ASCII_WORD.match(target, len(session.text)).group(0)  # type: ignore[union-attr]
-            if state.mode is not Mode.ENGLISH:
-                driver.go_tracked("fn:mode", "other")
             if session.state.layer is not Layer.LETTERS:
                 driver.go_tracked("fn:letters", "other")
+            if session.state.mode is not Mode.ENGLISH:
+                driver.go_tracked("fn:mode", "other")
             if session.state.keypad is Keypad.T9:
                 code = t9_code(word)
                 for letter, digit in zip(word, code):
@@ -210,12 +209,11 @@ def type_content(
                 break
             continue
 
-        if session.state.mode is not Mode.CHINESE:
-            driver.go_tracked("fn:mode", "other")
-
         if ev.chinese_char(char):
             if session.state.layer is not Layer.LETTERS:
                 driver.go_tracked("fn:letters", "other")
+            if session.state.mode is not Mode.CHINESE:
+                driver.go_tracked("fn:mode", "other")
             syllable = ev.pinyin_of(char)
             t9 = session.state.keypad is Keypad.T9
             if t9:

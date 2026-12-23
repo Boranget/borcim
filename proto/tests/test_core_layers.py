@@ -65,9 +65,36 @@ class DefaultLayerTest(unittest.TestCase):
             symbols = self.layers[(Layer.SYMBOLS, keypad)]
             self.assertEqual(len(symbols.keys), 33)
             self.assertEqual(len(set(key.code for key in symbols.keys)), 33)
-            self.assertEqual(len(symbols.keys) + len(symbols.functions), CELLS)
+            self.assertLessEqual(len(symbols.keys) + len(symbols.functions), CELLS)
+            self.assertEqual(
+                [fn.name for fn in symbols.functions],
+                ["backspace", "space", "enter", "letters", "digits"],
+            )
             homes = [key.home for key in symbols.keys]
             self.assertEqual(len(homes), len(set(homes)))
+
+    def test_mode_and_shift_only_appear_on_the_letters_layer(self) -> None:
+        for keypad in Keypad:
+            with self.subTest(keypad=keypad.value):
+                for layer in (Layer.DIGITS, Layer.SYMBOLS):
+                    names = [fn.name for fn in self.layers[(layer, keypad)].functions]
+                    self.assertNotIn("mode", names)
+                    self.assertNotIn("shift", names)
+                    self.assertIn("letters", names)
+                letter_names = [
+                    fn.name
+                    for fn in self.layers[(Layer.LETTERS, keypad)].functions
+                ]
+                self.assertIn("mode", letter_names)
+                self.assertIn("shift", letter_names)
+                digit_names = [
+                    fn.name
+                    for fn in self.layers[(Layer.DIGITS, keypad)].functions
+                ]
+                self.assertEqual(
+                    digit_names,
+                    ["backspace", "space", "enter", "letters", "symbols"],
+                )
 
     def test_digit_keypad_is_fixed(self) -> None:
         for keypad in Keypad:

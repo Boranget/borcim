@@ -151,9 +151,11 @@ DIGIT_KEYS = tuple(DIGIT_CELLS)
 DIGIT_WEIGHTS = {
     ch: (0.55 if ch.isdigit() else 0.12) for ch in DIGIT_KEYS
 }
+# Mode and case only change letters, so they stay on the letters layer.  On
+# digits/symbols they would be hidden state toggles, and ``abc`` (shift) would
+# even share its label with the ``abc`` (letters) way back.  Only ``letters``
+# returns from this layer.
 DIGIT_FUNCTIONS = (
-    FunctionDef("mode", cell_index(0, 0)),
-    FunctionDef("shift", cell_index(0, 1)),
     # Just beyond 6, two arrows from 5: deleting a mistyped digit is common but
     # Enter must still insert the digit under the cursor.
     FunctionDef("backspace", cell_index(1, 1)),
@@ -167,7 +169,6 @@ DIGIT_FUNCTIONS = (
 # symbols
 # ---------------------------------------------------------------------------
 
-# 40 cells minus 7 function keys = 33 symbols, and every one of them fits.
 SYMBOLS = tuple("，。？！、：；“”‘’（）《》【】…—·～￥+-*/=@#$%&_")
 
 _SYMBOL_HOMES = (
@@ -180,8 +181,6 @@ _SYMBOL_HOMES = (
 
 SYMBOL_WEIGHTS = {ch: 0.06 for ch in SYMBOLS}
 SYMBOL_FUNCTIONS = (
-    FunctionDef("mode", cell_index(0, 0)),
-    FunctionDef("shift", cell_index(0, 1)),
     FunctionDef("backspace", cell_index(0, 7)),
     FunctionDef("space", cell_index(4, 3)),
     FunctionDef("enter", cell_index(4, 7)),

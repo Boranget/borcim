@@ -454,6 +454,7 @@ def run_target(
         char = remaining[0]
 
         if char == " ":
+            ensure_letters(user)
             switch_mode(
                 user,
                 "english"
@@ -464,7 +465,6 @@ def run_target(
                 )
                 else "chinese",
             )
-            ensure_letters(user)
             if user.state["keypad"] == "t9":
                 # The UI marks space with a physical 0 on its bubble.
                 user.find(
@@ -483,8 +483,8 @@ def run_target(
             continue
 
         if chinese_char(char):
-            switch_mode(user, "chinese")
             ensure_letters(user)
+            switch_mode(user, "chinese")
             syllable = pinyin_of(char)
             code, mode = find_letter_cells(user, syllable, user.state["keypad"])
             if typo_at is not None and committed == "":
@@ -523,8 +523,8 @@ def run_target(
             continue
 
         if ascii_alpha(char):
-            switch_mode(user, "english")
             ensure_letters(user)
+            switch_mode(user, "english")
             word = ""
             for ch in remaining:
                 if ascii_alpha(ch):
@@ -638,6 +638,14 @@ def scenario_t9_symbols_shortcut(user: User) -> None:
         "physical 1 in T9 letters should open symbols: " + user.summary()
     )
     assert user.state["preedit"] == ""
+    hints = [cell["hint"] for cell in user.cells() if cell["kind"] == "function"]
+    assert "中英" not in hints and "大小写" not in hints, (
+        "symbols layer should not duplicate mode/case controls: " + user.summary()
+    )
+    assert hints.count("字母") == 1 and hints.count("数字") == 1, (
+        "symbols layer should keep one return-to-letters and one digits control: "
+        + user.summary()
+    )
 
 
 def scenario_digit_layer_direct(user: User) -> None:
@@ -645,6 +653,16 @@ def scenario_digit_layer_direct(user: User) -> None:
     user.activate(
         lambda cell: cell["kind"] == "function" and cell["hint"] == "数字",
         "digits layer",
+    )
+    controls = [cell for cell in user.cells() if cell["kind"] == "function"]
+    hints = [cell["hint"] for cell in controls]
+    assert "中英" not in hints and "大小写" not in hints, (
+        "digits layer should not show mode/case controls that only affect letters: "
+        + user.summary()
+    )
+    assert hints.count("字母") == 1, (
+        "digits layer should have exactly one letters-return control: "
+        + user.summary()
     )
     for digit in "2026":
         user.key(digit)

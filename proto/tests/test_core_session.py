@@ -151,6 +151,21 @@ class FlowTest(unittest.TestCase):
         tap(session, "dig:0")
         self.assertEqual(session.text, "你50")
 
+    def test_non_letter_layers_only_expose_letters_as_the_way_back(self) -> None:
+        for entry, layer in (("fn:digits", Layer.DIGITS), ("fn:symbols", Layer.SYMBOLS)):
+            with self.subTest(layer=layer.value):
+                session = build()
+                tap(session, entry)
+                self.assertEqual(session.state.layer, layer)
+                self.assertIsNone(session.projection.find("fn:mode"))
+                self.assertIsNone(session.projection.find("fn:shift"))
+                self.assertIsNotNone(session.projection.find("fn:letters"))
+                tap(session, "fn:letters")
+                self.assertEqual(session.state.layer, Layer.LETTERS)
+                self.assertEqual(session.state.mode, Mode.CHINESE)
+                self.assertIsNotNone(session.projection.find("fn:mode"))
+                self.assertIsNotNone(session.projection.find("fn:shift"))
+
     def test_mode_switch_commits_and_types_english(self) -> None:
         session = build()
         type_letters(session, "ni")

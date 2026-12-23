@@ -138,6 +138,14 @@ class DigitsTest(unittest.TestCase):
         self.assertEqual(projection.focus, DIGIT_FOCUS)
         self.assertEqual(projection.focused().id, "dig:5")
 
+    def test_digits_layer_has_no_mode_or_shift_controls(self) -> None:
+        state = make_state(layer=Layer.DIGITS, view=Ring(4, DIGIT_FOCUS))
+        projection = project(state, Facts(), CONFIG)
+        self.assertIsNone(projection.find("fn:mode"))
+        self.assertIsNone(projection.find("fn:shift"))
+        self.assertIsNotNone(projection.find("fn:letters"))
+        self.assertIsNotNone(projection.find("fn:symbols"))
+
 
 class SymbolsTest(unittest.TestCase):
     def test_every_symbol_is_reachable(self) -> None:
@@ -155,6 +163,14 @@ class SymbolsTest(unittest.TestCase):
         projection = project(state, facts, CONFIG)
         self.assertFalse(of_kind(projection, ActionKind.ASSOCIATION))
         self.assertIsNone(projection.find("fn:expand"))
+
+    def test_symbols_layer_has_no_mode_or_shift_controls(self) -> None:
+        state = make_state(layer=Layer.SYMBOLS)
+        projection = project(state, Facts(), CONFIG)
+        self.assertIsNone(projection.find("fn:mode"))
+        self.assertIsNone(projection.find("fn:shift"))
+        self.assertIsNotNone(projection.find("fn:letters"))
+        self.assertIsNotNone(projection.find("fn:digits"))
 
 
 class SuggestionPlacementTest(unittest.TestCase):
