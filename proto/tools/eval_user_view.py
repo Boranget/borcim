@@ -19,6 +19,7 @@ Usage::
 
     python -X utf8 proto/tools/eval_user_view.py
     python -X utf8 proto/tools/eval_user_view.py --only t9-chinese,full26-digit
+    python -X utf8 proto/tools/eval_user_view.py --corpus proto/tools/corpus/titles_2026.tsv
     python -X utf8 proto/tools/eval_user_view.py --json "$env:TEMP/user_view.json"
 """
 
@@ -74,6 +75,7 @@ PUBLIC_STATE_KEYS = (
 )
 
 DEFAULT_MAX_KEYS = 300
+MAX_CANDIDATE_PAGES = 8
 
 
 class KeyBudgetExceeded(RuntimeError):
@@ -332,10 +334,37 @@ def _matching_candidates(
     return found
 
 
+def open_symbols(user: User) -> bool:
+    """Press the visible symbol-layer switch, if one is shown."""
+    switch = next(
+        (
+            cell
+            for cell in user.cells()
+            if cell["kind"] == "function"
+            and (
+                cell["label"] in ("#+=", "符号")
+                or cell["hint"] == "1"
+            )
+        ),
+        None,
+    )
+    if switch is None:
+        return False
+    user.navigate(switch["cell"])
+    user.trace.append(
+        f"open symbols via {switch['label']!r} hint={switch['hint']!r}"
+    )
+    user.enter()
+    return True
+
+
 def pick_candidate(
-    user: User, target_remaining: str, exact_word: str | None = None
+    user: User,
+    target_remaining: str,
+    exact_word: str | None = None,
 ) -> bool:
-    """Pick the best visible candidate, revealing more pages if needed."""
+    """Pick the best visible candidate, revealing/paging if needed."""
+    pages = 0
     while True:
         found = _matching_candidates(user, target_remaining, exact_word)
         if found:
@@ -344,8 +373,22 @@ def pick_candidate(
             user.trace.append(f"pick candidate {best['label']!r}")
             user.enter()
             return True
-        if not reveal_more(user):
+        if reveal_more(user):
+            continue
+        next_page = next(
+            (
+                cell
+                for cell in user.cells()
+                if cell["kind"] == "function" and cell["label"] == "下一页"
+            ),
+            None,
+        )
+        if next_page is None or pages >= MAX_CANDIDATE_PAGES:
             return False
+        pages += 1
+        user.navigate(next_page["cell"])
+        user.trace.append(f"next candidate page ({pages})")
+        user.enter()
 
 
 def accept_proactive(user: User, remaining: str) -> str | None:
@@ -520,11 +563,15 @@ def run_target(
                 return False, notes
             continue
 
-        # Punctuation/symbol: use a visible key/symbol with that exact label.
-        if user.visible(
-            lambda cell: cell["label"] == char and cell["kind"] in ("key", "symbol"),
-            f"symbol {char!r}",
-        ):
+        # Punctuation/symbol: use a visible key/symbol with that exact label,
+        # opening the symbols layer first when the current grid hides it.
+        symbol = lambda cell: cell["label"] == char and cell["kind"] in (
+            "key",
+            "symbol",
+        )
+        if not user.visible(symbol, f"symbol {char!r}"):
+            open_symbols(user)
+        if user.visible(symbol, f"symbol {char!r}"):
             user.activate_label([char], detail="symbol")
             continue
         notes.append(f"cannot find visible bubble for {char!r}; " + user.summary())
@@ -754,6 +801,50 @@ SCENARIOS: tuple[Scenario, ...] = (
 SCENARIOS_BY_NAME = {scenario.name: scenario for scenario in SCENARIOS}
 
 
+def _target_runner(target: str, keypad: str) -> Callable[[User], None]:
+    def run(user: User) -> None:
+        if keypad == "t9":
+            switch_keypad(user, "t9")
+        type_target(user, target)
+        if keypad == "t9":
+            assert user.digit_keys > 0, (
+                f"T9 target {target!r} should use physical digit keys"
+            )
+
+    return run
+
+
+def load_target_scenarios(path: Path) -> list[Scenario]:
+    """Turn TSV target rows into 26-key and T9 user-view scenarios."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        raise ValueError(f"cannot read corpus {path}: {exc}") from exc
+    scenarios: list[Scenario] = []
+    index = 0
+    for lineno, line in enumerate(lines, 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        parts = line.split("\t")
+        target = parts[0].strip()
+        tag = parts[1].strip() if len(parts) > 1 else ""
+        if not target:
+            raise ValueError(f"{path}:{lineno}: empty target")
+        index += 1
+        suffix = f"（{tag}）" if tag else ""
+        for keypad, label in (("full", "26 键"), ("t9", "九键数字键")):
+            scenarios.append(
+                Scenario(
+                    f"title-{index:02d}-{keypad}",
+                    f"{label}{suffix}：{target}",
+                    _target_runner(target, keypad),
+                )
+            )
+    if not scenarios:
+        raise ValueError(f"{path}: no target rows")
+    return scenarios
+
+
 # ---------------------------------------------------------------------------
 # isolated runtime
 
@@ -934,6 +1025,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="run only the named scenario(s); repeatable/comma-separated",
     )
     parser.add_argument(
+        "--corpus",
+        type=Path,
+        metavar="TSV",
+        help=(
+            "run target rows from TSV in both 26-key and nine-key layouts "
+            "instead of the built-in scenarios"
+        ),
+    )
+    parser.add_argument(
         "--json",
         metavar="PATH",
         help="also write the structured report to PATH",
@@ -948,21 +1048,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.max_keys <= 0:
         parser.error("--max-keys must be positive")
 
+    if args.corpus is not None:
+        try:
+            available = load_target_scenarios(args.corpus)
+        except ValueError as exc:
+            parser.error(str(exc))
+    else:
+        available = list(SCENARIOS)
+
     wanted = [
         name.strip()
         for item in args.only
         for name in item.split(",")
         if name.strip()
     ]
-    unknown = [name for name in wanted if name not in SCENARIOS_BY_NAME]
+    by_name = {scenario.name: scenario for scenario in available}
+    unknown = [name for name in wanted if name not in by_name]
     if unknown:
         parser.error(
             f"unknown scenario(s): {', '.join(unknown)}; "
-            f"choose from {', '.join(SCENARIOS_BY_NAME)}"
+            f"choose from {', '.join(by_name)}"
         )
     selected = [
         scenario
-        for scenario in SCENARIOS
+        for scenario in available
         if not wanted or scenario.name in set(wanted)
     ]
 

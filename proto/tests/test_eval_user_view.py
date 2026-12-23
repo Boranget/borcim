@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -118,6 +119,65 @@ class RunnerTest(unittest.TestCase):
         report = uv.report_dict([result])
         self.assertFalse(report["ok"])
         self.assertEqual(report["summary"]["passed"], 0)
+
+    def test_corpus_rows_expand_to_full_and_t9_scenarios(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "titles.tsv"
+            path.write_text(
+                "# target\ttag\tsource\n八仙！\tfilm:2026\tsrc\n\n逐玉\ttv\n无标签\n",
+                encoding="utf-8",
+            )
+            scenarios = uv.load_target_scenarios(path)
+        self.assertEqual(
+            [scenario.name for scenario in scenarios],
+            [
+                "title-01-full",
+                "title-01-t9",
+                "title-02-full",
+                "title-02-t9",
+                "title-03-full",
+                "title-03-t9",
+            ],
+        )
+        self.assertIn("八仙！", scenarios[0].title)
+        self.assertIn("（film:2026）", scenarios[0].title)
+        self.assertIn("九键数字键", scenarios[1].title)
+        self.assertIn("逐玉", scenarios[3].title)
+        self.assertIn("（tv）", scenarios[3].title)
+        self.assertEqual(scenarios[4].title, "26 键：无标签")
+        self.assertEqual(scenarios[5].title, "九键数字键：无标签")
+
+    def test_empty_corpus_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "empty.tsv"
+            path.write_text("# only comments\n\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                uv.load_target_scenarios(path)
+            with self.assertRaises(ValueError):
+                uv.load_target_scenarios(Path(tmp) / "missing.tsv")
+
+    def test_corpus_scenario_runs_through_public_view_on_fake_session(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "titles.tsv"
+            path.write_text("你\tfilm:test\tsrc\n", encoding="utf-8")
+            scenarios = uv.load_target_scenarios(path)
+
+        @contextlib.contextmanager
+        def make_user():
+            yield uv.User(
+                uv.ViewConnection(
+                    build(chinese_words={"ni": ("你",), "64": ("你",)})
+                )
+            )
+
+        for scenario in scenarios:
+            result = uv.run_scenario(scenario, make_user)
+            self.assertTrue(result.ok, f"{scenario.name}: {result.error}")
+            self.assertEqual(result.final["committed"], "你")
+            if scenario.name.endswith("-t9"):
+                self.assertGreater(result.digit_keys, 0)
+            else:
+                self.assertEqual(result.digit_keys, 0)
 
 
 if __name__ == "__main__":
