@@ -6,6 +6,7 @@ These are the acceptance tests the old engine carried, rewritten against
 
 from __future__ import annotations
 
+import shutil
 import sys
 import unittest
 from pathlib import Path
@@ -20,7 +21,7 @@ from adapters.pinyin_model import PinyinLetterModel  # noqa: E402
 from adapters.rime import RimeBackend  # noqa: E402
 from adapters.rime_bridge import RimeBridge  # noqa: E402
 from adapters.scoring import PinyinScoring  # noqa: E402
-from adapters.setup_user_proto import setup_user_proto  # noqa: E402
+from adapters.setup_user_proto import isolated_user_proto  # noqa: E402
 from adapters.suggestions import NullSuggestions, PhraseSuggestions  # noqa: E402
 from app.session import ModeServices, Session  # noqa: E402
 from core import Click, Key, Mode, SetContext, default_config  # noqa: E402
@@ -31,15 +32,19 @@ from core.grid import CELLS, cell_index, distance  # noqa: E402
 class RimeSessionTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        setup_user_proto()
+        cls.user_dir = isolated_user_proto()
         cls.model = PinyinLetterModel.from_dict()
         cls.context = ContextModel.load()
         cls.english = EnglishLexicon.from_data()
-        cls.bridge = RimeBridge()
+        cls.bridge = RimeBridge(
+            user_data_dir=cls.user_dir,
+            log_dir=cls.user_dir.parent / "logs",
+        )
 
     @classmethod
     def tearDownClass(cls) -> None:
         cls.bridge.finalize()
+        shutil.rmtree(cls.user_dir.parent, ignore_errors=True)
 
     def setUp(self) -> None:
         self.sid = self.bridge.create_session()
@@ -238,6 +243,65 @@ class RimeSessionTest(unittest.TestCase):
         self.session.dispatch(Key("enter"))
         self.assertEqual(self.session.text, "hi A")
 
+    def test_t9_common_phrase_ranks_before_variant_and_oov_compounds(self) -> None:
+        self.tap("fn:keypad")
+        self.type_t9("64426")
+        texts = [c.text for c in self.session.facts.composition.candidates]
+        self.assertEqual(texts[0], "你好")
+        self.assertGreater(texts.index("妳好"), 9)
+
+    def test_variant_candidates_are_demoted_but_still_reachable(self) -> None:
+        self.type("ni")
+        texts = [c.text for c in self.session.facts.composition.candidates]
+        self.assertEqual(texts[0], "你")
+        for variant in ("妳", "暱", "伱"):
+            self.assertIn(variant, texts)
+            self.assertGreaterEqual(texts.index(variant), 10)
+        self.assertGreaterEqual(texts.index("祢"), 10)
+
+        for _ in range(3):
+            self.tap("fn:expand")
+        self.tap("fn:fullpage")
+        target = next(
+            action
+            for action in self.projection.cells
+            if action.kind is ActionKind.CANDIDATE and action.label == "伱"
+        )
+        self.tap(target.id)
+        self.assertEqual(self.session.text, "伱")
+
+    def test_displayed_top_candidate_commits_the_displayed_text(self) -> None:
+        self.type("nihao")
+        texts = [c.text for c in self.session.facts.composition.candidates]
+        self.assertEqual(texts[0], "你好")
+        self.assertIn("妳好", texts)
+        self.assertGreater(texts.index("妳好"), 0)
+        self.session.dispatch(Key("enter"))
+        self.assertEqual(self.session.text, "你好")
+
+    def test_space_commits_the_displayed_top_candidate(self) -> None:
+        self.tap("fn:keypad")
+        self.type_t9("64426")
+        texts = [c.text for c in self.session.facts.composition.candidates]
+        self.assertEqual(texts[0], "你好")
+        self.assertIn("妳好", texts)
+        self.session.dispatch(Key("space"))
+        self.assertEqual(self.session.text, "你好")
+
+    def test_ranked_selection_on_a_later_page_uses_displayed_candidate(self) -> None:
+        self.type("yi")
+        for _ in range(3):
+            self.tap("fn:expand")
+        self.tap("fn:fullpage")
+        self.tap("fn:page_next")
+        target = next(
+            action
+            for action in self.projection.cells
+            if action.kind is ActionKind.CANDIDATE
+        )
+        self.tap(target.id)
+        self.assertEqual(self.session.text, target.label)
+
     def test_nine_key_chinese_shares_the_rime_session(self) -> None:
         self.tap("fn:keypad")
         self.assertEqual(self.session.state.keypad.value, "t9")
@@ -249,6 +313,21 @@ class RimeSessionTest(unittest.TestCase):
         self.session.dispatch(Key("enter"))
         self.assertEqual(self.session.text, "你好")
         self.assertIn(ActionKind.ASSOCIATION, self.kinds())
+
+    def test_nine_key_candidate_click_maps_to_display_order_and_keeps_recovery_close(
+        self,
+    ) -> None:
+        self.tap("fn:keypad")
+        self.type_t9("64")
+        target = self.projection.cells[self.find("cand:1")]
+        label = target.label
+        self.tap("cand:1")
+        self.assertEqual(self.session.text, label)
+        projection = self.session.projection
+        self.assertNotEqual(projection.focused().id, "fn:backspace")
+        self.assertEqual(
+            distance(self.find("fn:backspace"), projection.focus), 1
+        )
 
     def test_nine_key_physical_digit_keys_chinese(self) -> None:
         self.tap("fn:keypad")

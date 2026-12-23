@@ -7,6 +7,7 @@ Run with:
 from __future__ import annotations
 
 import sys
+import shutil
 import unittest
 from pathlib import Path
 
@@ -14,7 +15,7 @@ PROTO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROTO))
 
 from adapters.rime_bridge import RimeBridge  # noqa: E402
-from adapters.setup_user_proto import setup_user_proto  # noqa: E402
+from adapters.setup_user_proto import isolated_user_proto  # noqa: E402
 from core import default_config  # noqa: E402
 
 FULLPAGE_CANDIDATES = default_config().fullpage_candidates
@@ -23,14 +24,18 @@ FULLPAGE_CANDIDATES = default_config().fullpage_candidates
 class TestRimeBridge(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        setup_user_proto()
-        cls.bridge = RimeBridge()
+        cls.user_dir = isolated_user_proto()
+        cls.bridge = RimeBridge(
+            user_data_dir=cls.user_dir,
+            log_dir=cls.user_dir.parent / "logs",
+        )
         cls.sid = cls.bridge.create_session()
 
     @classmethod
     def tearDownClass(cls) -> None:
         cls.bridge.destroy_session(cls.sid)
         cls.bridge.finalize()
+        shutil.rmtree(cls.user_dir.parent, ignore_errors=True)
 
     def setUp(self) -> None:
         self.bridge.clear_composition(self.sid)

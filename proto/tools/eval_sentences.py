@@ -16,6 +16,7 @@ the target).
 from __future__ import annotations
 
 import argparse
+import shutil
 import sys
 from collections import deque
 from pathlib import Path
@@ -30,7 +31,7 @@ from adapters.pinyin_model import PinyinLetterModel  # noqa: E402
 from adapters.rime import RimeBackend  # noqa: E402
 from adapters.rime_bridge import RimeBridge  # noqa: E402
 from adapters.scoring import PinyinScoring  # noqa: E402
-from adapters.setup_user_proto import setup_user_proto  # noqa: E402
+from adapters.setup_user_proto import isolated_user_proto  # noqa: E402
 from adapters.suggestions import NullSuggestions, PhraseSuggestions  # noqa: E402
 from app.session import ModeServices, Session  # noqa: E402
 from core import Click, Key, Mode, Suggestion, SuggestionSource  # noqa: E402
@@ -177,16 +178,22 @@ def source_of(session: Session):
     return session.facts.composition.source
 
 
+def _reveal_more(driver: Driver) -> bool:
+    """Expand the ring, or open the full page at the keypad's last step."""
+    session = driver.session
+    if find(session, "fn:expand") is not None:
+        return driver.go_tracked("fn:expand", "candidate")
+    if find(session, "fn:fullpage") is not None:
+        return driver.go_tracked("fn:fullpage", "candidate")
+    return False
+
+
 def _reveal_candidate(driver: Driver, index: int) -> bool:
     session = driver.session
     while find(session, f"cand:{index}") is None:
         if isinstance(session.state.view, FullPage):
             return False
-        source = source_of(session)
-        if session.state.reveal >= 22 and len(source) > 22:
-            if not driver.go_tracked("fn:fullpage", "candidate"):
-                return False
-        elif not driver.go_tracked("fn:expand", "candidate"):
+        if not _reveal_more(driver):
             return False
     return True
 
@@ -202,12 +209,7 @@ def _select_from_pages(driver: Driver, match) -> bool:
                 return False
             return driver.go_tracked(f"cand:{index}", "candidate")
         if not isinstance(session.state.view, FullPage):
-            source = source_of(session)
-            if session.state.reveal >= 22 and len(source) > 22:
-                moved = driver.go_tracked("fn:fullpage", "candidate")
-            else:
-                moved = driver.go_tracked("fn:expand", "candidate")
-            if not moved:
+            if not _reveal_more(driver):
                 return False
             continue
         if find(session, "fn:page_next") is None:
@@ -308,11 +310,14 @@ def type_sentence(
 
 
 def run(provider, sentences: list[str], verbose: bool) -> None:
-    setup_user_proto()
+    user_dir = isolated_user_proto()
     model = PinyinLetterModel.from_dict()
     context = ContextModel.load()
     english = EnglishLexicon.from_data()
-    bridge = RimeBridge()
+    bridge = RimeBridge(
+        user_data_dir=user_dir,
+        log_dir=user_dir.parent / "logs",
+    )
     header = (
         f"{'target':24s} {'ok':2s} {'keys':>4s} {'arrows':>6s} "
         f"{'letters':>7s} {'cands':>5s} {'sugg':>5s} {'ai':>4s}  text"
@@ -359,6 +364,7 @@ def run(provider, sentences: list[str], verbose: bool) -> None:
                 bridge.destroy_session(sid)
     finally:
         bridge.finalize()
+        shutil.rmtree(user_dir.parent, ignore_errors=True)
     print("-" * len(header))
     print(
         f"{'TOTAL':24s} {passed:2d} {totals['keys']:4d} {totals['arrows']:6d} "

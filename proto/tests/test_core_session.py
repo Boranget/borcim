@@ -26,7 +26,7 @@ from core import (  # noqa: E402
     SuggestionSource,
 )
 from core.actions import ActionKind  # noqa: E402
-from core.grid import CELLS, neighbour  # noqa: E402
+from core.grid import CELLS, cell_index, distance, neighbour  # noqa: E402
 from core.layers import T9_GROUPS  # noqa: E402
 from core.state import Keypad, Layer  # noqa: E402
 from fakes import FakeBackend, FakeProvider, FakeScoring  # noqa: E402
@@ -666,6 +666,144 @@ class InvariantTest(unittest.TestCase):
         self.assertEqual(session.text, "你好世界")
         session.dispatch(Key("enter"))
         self.assertEqual(session.text, "你好a世界")
+
+
+class BackspacePlacementTest(unittest.TestCase):
+    def _session(self, keypad: Keypad, after=None) -> Session:
+        words = {"ni": ("你", "尼")} if keypad is Keypad.FULL else {"64": ("你", "米")}
+        session = Session(
+            services={
+                Mode.CHINESE: ModeServices(
+                    backend=FakeBackend(words=words, after=after),
+                    scoring=FakeScoring(),
+                    provider=FakeProvider(),
+                ),
+                Mode.ENGLISH: english_services(),
+            }
+        )
+        if keypad is Keypad.T9:
+            tap(session, "fn:keypad")
+        return session
+
+    def _type(self, session: Session, keypad: Keypad) -> None:
+        for ch in ("n", "i") if keypad is Keypad.FULL else ("6", "4"):
+            tap(session, f"letter:{ch}")
+
+    def _delete_one_arrow_away(self, session: Session) -> None:
+        projection = session.projection
+        start = projection.focus
+        target = projection.find("fn:backspace")
+        self.assertEqual(distance(start, target), 1)
+        direction = next(
+            d
+            for d in ("up", "down", "left", "right")
+            if neighbour(start, d) == target
+        )
+        session.dispatch(Key(direction))
+        self.assertEqual(session.projection.focused().id, "fn:backspace")
+        session.dispatch(Key("enter"))
+
+    def test_commit_keeps_backspace_one_arrow_away_without_stealing_focus(self) -> None:
+        after = {"你": tuple(f"你{i}" for i in range(12))}
+        for keypad in (Keypad.FULL, Keypad.T9):
+            with self.subTest(keypad=keypad.value):
+                session = self._session(keypad, after=after)
+                self._type(session, keypad)
+                session.dispatch(Key("enter"))
+                projection = session.projection
+                self.assertEqual(session.text, "你")
+                self.assertNotEqual(projection.focused().id, "fn:backspace")
+                self.assertEqual(
+                    distance(projection.find("fn:backspace"), projection.focus), 1
+                )
+                self.assertEqual(projection.focused().kind, ActionKind.ASSOCIATION)
+
+    def test_preedit_keeps_backspace_in_the_ring_without_stealing_focus(self) -> None:
+        for keypad in (Keypad.FULL, Keypad.T9):
+            with self.subTest(keypad=keypad.value):
+                session = self._session(keypad)
+                self._type(session, keypad)
+                projection = session.projection
+                self.assertEqual(projection.focused().kind, ActionKind.CANDIDATE)
+                self.assertNotEqual(projection.focused().id, "fn:backspace")
+                self.assertEqual(
+                    distance(projection.find("fn:backspace"), projection.focus), 1
+                )
+
+    def test_commit_without_associations_is_one_arrow_and_enter_from_deleting(
+        self,
+    ) -> None:
+        for keypad in (Keypad.FULL, Keypad.T9):
+            with self.subTest(keypad=keypad.value):
+                session = self._session(keypad)
+                self._type(session, keypad)
+                session.dispatch(Key("enter"))
+                self.assertEqual(session.text, "你")
+                projection = session.projection
+                self.assertNotEqual(projection.focused().id, "fn:backspace")
+                self._delete_one_arrow_away(session)
+                self.assertEqual(session.text, "")
+
+    def test_cursor_at_start_does_not_pull_backspace_into_the_ring(self) -> None:
+        session = self._session(Keypad.FULL)
+        session.dispatch(SetContext("你好", 0))
+        projection = session.projection
+        cell = projection.find("fn:backspace")
+        self.assertEqual(cell, cell_index(0, 7))
+        self.assertNotEqual(projection.focused().id, "fn:backspace")
+        self.assertLess(projection.cells[cell].weight, 0.1)
+
+    def test_fixed_layers_keep_backspace_at_home_even_with_text(self) -> None:
+        session = self._session(Keypad.FULL)
+        self._type(session, Keypad.FULL)
+        session.dispatch(Key("enter"))
+        for entry, home in (
+            ("fn:digits", cell_index(1, 1)),
+            ("fn:symbols", cell_index(0, 7)),
+        ):
+            with self.subTest(layer=entry):
+                tap(session, entry)
+                projection = session.projection
+                cell = projection.find("fn:backspace")
+                action = projection.cells[cell]
+                self.assertEqual(action.placement.home, home)
+                self.assertNotEqual(projection.focused().id, "fn:backspace")
+                if entry == "fn:digits":
+                    self.assertEqual(action.placement.cell, home)
+                    self.assertEqual(cell, home)
+                else:
+                    self.assertIsNone(action.placement.cell)
+                    self.assertLessEqual(distance(cell, projection.focus), 1)
+                tap(session, "fn:letters")
+
+    def test_placement_is_deterministic_for_the_same_commands(self) -> None:
+        snapshots = []
+        for _ in range(2):
+            session = self._session(Keypad.T9)
+            self._type(session, Keypad.T9)
+            session.dispatch(Key("enter"))
+            projection = session.projection
+            snapshots.append(
+                (
+                    projection.focus,
+                    projection.find("fn:backspace"),
+                    tuple(action.id for action in projection.cells),
+                )
+            )
+        self.assertEqual(snapshots[0], snapshots[1])
+
+    def test_empty_buffer_leaves_backspace_at_home(self) -> None:
+        for keypad in (Keypad.FULL, Keypad.T9):
+            with self.subTest(keypad=keypad.value):
+                session = self._session(keypad)
+                projection = session.projection
+                self.assertEqual(
+                    projection.find("fn:backspace"), cell_index(0, 7)
+                )
+                self.assertNotEqual(projection.focused().id, "fn:backspace")
+                self.assertLess(
+                    projection.cells[projection.find("fn:backspace")].weight, 0.1
+                )
 
 
 if __name__ == "__main__":

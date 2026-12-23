@@ -149,6 +149,7 @@ def _functions(
         label = _LABELS.get(name, name)
         weight = 0.05
         ring_rule = Rule.ALLOW
+        focus_rule = Rule.ALLOW
 
         if name == "mode":
             label = "中" if state.mode is Mode.CHINESE else "英"
@@ -158,12 +159,19 @@ def _functions(
             label = "26" if state.keypad is Keypad.T9 else "九键"
             weight = 0.06
         elif name == "backspace":
-            weight = 0.16 if preedit else 0.04
-            # On the fixed layers the ring belongs to equivalent keys, but
-            # deleting a mistyped character is more likely than any one of
-            # them, so keep ⌫ one arrow away.
-            if state.layer is not Layer.LETTERS and not preedit:
+            focus_rule = Rule.FORBID
+            has_text = state.buffer.cursor > 0
+            if preedit:
+                weight = 0.16
+            elif state.layer is not Layer.LETTERS or has_text:
+                # Deleting a mistyped character is the most likely recovery
+                # after a commit too.  Keep the bubble one arrow away, but
+                # never put Enter on it: the current candidate/letter keeps
+                # the focus and only ring placement changes.
+                weight = 0.16 if has_text else 0.04
                 ring_rule = Rule.REQUIRE
+            else:
+                weight = 0.04
         elif name == "space":
             weight = 0.14 if preedit else 0.05
         elif name == "enter":
@@ -205,6 +213,7 @@ def _functions(
                 payload=Function(name),
                 placement=Placement(
                     cell=cell,
+                    focus=focus_rule,
                     home=definition.home,
                     ring=ring_rule,
                     keep=1.0,

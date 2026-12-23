@@ -11,6 +11,7 @@ import gzip
 import json
 import os
 import shutil
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -129,6 +130,26 @@ def setup_user_proto(force: bool = False) -> Path:
         shutil.rmtree(userdb)
 
     return DST
+
+
+def isolated_user_proto() -> Path:
+    """A throw-away, clean RIME user dir for tests and evaluations.
+
+    ``rime/user_proto`` keeps its learner between runs on purpose.  A test or
+    experiment that selects a fixed candidate index must not write into that
+    shared learner, otherwise rare characters are promoted for every later
+    run.  Copying the prepared directory without any ``*.userdb`` gives every
+    test class the same clean starting point.
+    """
+    setup_user_proto()
+    root = Path(tempfile.mkdtemp(prefix="borcim-rime-"))
+    dst = root / "user_proto"
+    shutil.copytree(
+        DST,
+        dst,
+        ignore=shutil.ignore_patterns("*.userdb", "*.userdb.*", "sync"),
+    )
+    return dst
 
 
 def main() -> None:

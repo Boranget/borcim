@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
 import statistics
 import sys
 import time
@@ -42,7 +43,7 @@ from adapters.pinyin_model import PinyinLetterModel  # noqa: E402
 from adapters.rime import RimeBackend  # noqa: E402
 from adapters.rime_bridge import RimeBridge  # noqa: E402
 from adapters.scoring import PinyinScoring  # noqa: E402
-from adapters.setup_user_proto import setup_user_proto  # noqa: E402
+from adapters.setup_user_proto import isolated_user_proto  # noqa: E402
 from adapters.suggestions import NullSuggestions, PhraseSuggestions  # noqa: E402
 from app.session import ModeServices, Session  # noqa: E402
 from core import Click, Layer, Mode  # noqa: E402
@@ -315,11 +316,14 @@ def run(
     verbose: bool = False,
     digits: bool = False,
 ) -> dict[str, tuple[list[dict], dict]]:
-    setup_user_proto()
+    user_dir = isolated_user_proto()
     model = PinyinLetterModel.from_dict()
     context = ContextModel.load()
     english = EnglishLexicon.from_data()
-    bridge = RimeBridge()
+    bridge = RimeBridge(
+        user_data_dir=user_dir,
+        log_dir=user_dir.parent / "logs",
+    )
     reports: dict[str, tuple[list[dict], dict]] = {}
 
     try:
@@ -431,6 +435,7 @@ def run(
             reports[keypad.value] = (results, summary)
     finally:
         bridge.finalize()
+        shutil.rmtree(user_dir.parent, ignore_errors=True)
     return reports
 
 

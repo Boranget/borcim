@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from core import Candidate, Composition
 
+from .candidate_ranking import rank_candidates
 from .rime_bridge import (
     XK_BackSpace,
     XK_Page_Down,
@@ -44,6 +45,11 @@ class RimeBackend:
         self._remembered: dict[str, tuple[Candidate, ...]] = {}
         # Set by a backspace press; consumed by the next composition() call.
         self._refresh_pending = False
+        # Displayed composition index -> RIME's global menu index.  Candidate
+        # ranking reorders a page without changing RIME's own menu, so every
+        # selection (and a commit of the top bubble) must translate back.
+        self._selection: tuple[int, ...] = ()
+        self._preedit_active = False
 
     def press(
         self, key: str, code: str = "", *, shifted: bool = False
@@ -52,30 +58,57 @@ class RimeBackend:
             # Chinese pinyin is case-insensitive, and RIME's schema accepts
             # both pinyin letters and derived nine-key digits directly.
             self.bridge.process_key(self.sid, ord(code.lower()))
+            self._clear_selection()
         elif key == "backspace":
             self.bridge.process_key(self.sid, XK_BackSpace)
             self._refresh_pending = True
+            self._clear_selection()
         elif key == "space":
+            if self._preedit_active and self._selection:
+                text = self._select_mapped(0)
+                if text is not None:
+                    return text
             self.bridge.process_key(self.sid, XK_space)
+            self._clear_selection()
         else:
             raise ValueError(f"unknown press: {key}")
         return self._remember(self.bridge.get_commit(self.sid))
 
     def commit(self) -> str | None:
+        if self._preedit_active and self._selection:
+            text = self._select_mapped(0)
+            if text is not None:
+                return text
         self.bridge.commit_composition(self.sid)
+        self._clear_selection()
         return self._remember(self.bridge.get_commit(self.sid))
 
     def select(self, index: int) -> str | None:
-        if not self.bridge.select_candidate(self.sid, index):
+        return self._select_mapped(index)
+
+    def _select_mapped(self, index: int) -> str | None:
+        original = (
+            self._selection[index]
+            if 0 <= index < len(self._selection)
+            else index
+        )
+        if not self.bridge.select_candidate(self.sid, original):
             return None
+        self._clear_selection()
         return self._remember(self.bridge.get_commit(self.sid))
+
+    def _clear_selection(self) -> None:
+        self._selection = ()
+        self._preedit_active = False
 
     def cancel(self) -> None:
         self.bridge.clear_composition(self.sid)
+        self._clear_selection()
 
     def page(self, direction: int) -> None:
         code = XK_Page_Down if direction > 0 else XK_Page_Up
         self.bridge.process_key(self.sid, code)
+        self._clear_selection()
 
     def composition(self, before: str = "") -> Composition:
         refresh = self._refresh_pending
@@ -91,22 +124,34 @@ class RimeBackend:
             self._repredict()
             context = self.bridge.get_context(self.sid)
 
-        page = tuple(Candidate(item.text, item.comment) for item in context.candidates)
+        raw_page = tuple(
+            Candidate(item.text, item.comment) for item in context.candidates
+        )
+        page, order = rank_candidates(raw_page)
+        base = context.page_no * context.page_size
+        selection = tuple(base + i for i in order)
         if context.preedit:
+            self._selection = selection
+            self._preedit_active = True
             return Composition(
                 preedit=context.preedit,
                 candidates=page,
                 page_no=context.page_no,
                 last_page=context.is_last_page,
             )
+        self._preedit_active = False
         if self._matches(before):
             if self._last_commit is not None and context.page_no == 0 and (
                 page or self._last_commit not in self._remembered
             ):
                 self._remembered[self._last_commit] = page
             predictions = page
+            self._selection = selection
         else:
             predictions = self._remembered_for(before)
+            # Remembered associations may not be on RIME's current menu page;
+            # there is no trustworthy page-local index to translate.
+            self._selection = ()
         return Composition(
             predictions=predictions,
             page_no=context.page_no,
