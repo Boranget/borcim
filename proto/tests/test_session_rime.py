@@ -14,6 +14,7 @@ from pathlib import Path
 PROTO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROTO))
 
+from adapters.candidate_context import CandidateContext  # noqa: E402
 from adapters.context_model import ContextModel  # noqa: E402
 from adapters.english import EnglishBackend, EnglishLexicon, EnglishScoring  # noqa: E402
 from adapters.phrase_store import CompletionStore  # noqa: E402
@@ -35,6 +36,7 @@ class RimeSessionTest(unittest.TestCase):
         cls.user_dir = isolated_user_proto()
         cls.model = PinyinLetterModel.from_dict()
         cls.context = ContextModel.load()
+        cls.candidate_context = CandidateContext.shared()
         cls.english = EnglishLexicon.from_data()
         cls.bridge = RimeBridge(
             user_data_dir=cls.user_dir,
@@ -52,7 +54,9 @@ class RimeSessionTest(unittest.TestCase):
         self.session = Session(
             services={
                 Mode.CHINESE: ModeServices(
-                    backend=RimeBackend(self.bridge, self.sid),
+                    backend=RimeBackend(
+                        self.bridge, self.sid, candidate_context=self.candidate_context
+                    ),
                     scoring=PinyinScoring(self.model, self.context),
                     provider=PhraseSuggestions(self.store),
                 ),
@@ -419,6 +423,32 @@ class RimeSessionTest(unittest.TestCase):
             preedit="", before="我", predictions=()
         )
         self.assertGreater(after["m"], before["m"])
+
+    def test_candidate_context_reranks_full_and_nine_key_candidates(self) -> None:
+        model = CandidateContext(
+            unigram={"我": 10, "们": 10, "门": 10, "闷": 10},
+            uni={"我": {"门": 1000, "们": 1}},
+            uni_total={"我": 1001},
+        )
+        services = self.session.services
+        services[Mode.CHINESE] = ModeServices(
+            backend=RimeBackend(
+                self.bridge, self.sid, candidate_context=model
+            ),
+            scoring=services[Mode.CHINESE].scoring,
+            provider=services[Mode.CHINESE].provider,
+        )
+        for keypad, code in (("full", "men"), ("t9", "636")):
+            self.session.dispatch(SetContext("我"))
+            if keypad == "t9":
+                self.tap("fn:keypad")
+            self.type(code)
+            texts = [c.text for c in self.session.facts.composition.candidates]
+            self.assertEqual(texts[0], "门", f"keypad={keypad}")
+            self.session.dispatch(Key("enter"))
+            self.assertEqual(self.session.text, "我门", f"keypad={keypad}")
+            if keypad == "t9":
+                self.tap("fn:keypad")
 
     def test_context_model_does_not_touch_letter_continuations(self) -> None:
         self.type("ni")

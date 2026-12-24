@@ -11,6 +11,7 @@ import re
 import threading
 from pathlib import Path
 
+from adapters.candidate_context import CandidateContext
 from adapters.context_model import ContextModel
 from adapters.english import EnglishBackend, EnglishLexicon, EnglishScoring
 from adapters.phrase_store import CompletionStore
@@ -55,6 +56,7 @@ class Services:
         self.bridge: RimeBridge | None = None
         self.model: PinyinLetterModel | None = None
         self.context: ContextModel | None = None
+        self.candidate_context: CandidateContext | None = None
         self.store: CompletionStore | None = None
         self.english: EnglishLexicon | None = None
         self._lock = threading.Lock()
@@ -66,6 +68,7 @@ class Services:
                 self.bridge = RimeBridge()
                 self.model = PinyinLetterModel.from_dict()
                 self.context = ContextModel.load()
+                self.candidate_context = CandidateContext.shared()
                 self.store = CompletionStore()
                 self.english = EnglishLexicon.from_data()
         return self
@@ -79,7 +82,9 @@ class Services:
         session = Session(
             services={
                 Mode.CHINESE: ModeServices(
-                    backend=RimeBackend(self.bridge, sid),
+                    backend=RimeBackend(
+                        self.bridge, sid, candidate_context=self.candidate_context
+                    ),
                     scoring=PinyinScoring(self.model, self.context),
                     provider=PhraseSuggestions(self.store),
                 ),
@@ -99,6 +104,7 @@ class Services:
 
     def health(self) -> dict:
         context = self.context
+        candidate_context = self.candidate_context
         return {
             "ok": True,
             "rime_initialized": self.bridge is not None,
@@ -106,4 +112,10 @@ class Services:
             "has_predict": (ROOT / "rime" / "data" / "predict-official.db").exists(),
             "context_ready": bool(context and context.ready),
             "context_rows": len(context) if context else 0,
+            "candidate_context_ready": bool(
+                candidate_context and candidate_context.ready
+            ),
+            "candidate_context_rows": (
+                len(candidate_context) if candidate_context else 0
+            ),
         }

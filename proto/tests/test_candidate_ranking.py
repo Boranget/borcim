@@ -10,6 +10,7 @@ PROTO = Path(__file__).resolve().parents[1]
 if str(PROTO) not in sys.path:
     sys.path.insert(0, str(PROTO))
 
+from adapters.candidate_context import CandidateContext  # noqa: E402
 from adapters.candidate_ranking import (  # noqa: E402
     candidate_score,
     common_chars,
@@ -71,6 +72,74 @@ class CandidateRankingTest(unittest.TestCase):
         raw = (Candidate("？"), Candidate("！"), Candidate("。"))
         ranked, _ = rank_candidates(raw)
         self.assertEqual([c.text for c in ranked], ["？", "！", "。"])
+        ranked_ctx, _ = rank_candidates(
+            raw, context=CandidateContext(), before="问"
+        )
+        self.assertEqual([c.text for c in ranked_ctx], ["？", "！", "。"])
+
+    def test_context_reranks_single_characters_inside_their_band(self) -> None:
+        raw = (Candidate("尼"), Candidate("你"), Candidate("拟"))
+        model = CandidateContext(
+            unigram={"你": 10, "尼": 10, "拟": 10, "问": 10},
+            uni={"问": {"你": 100, "尼": 1}},
+            uni_total={"问": 101},
+        )
+        ranked, order = rank_candidates(raw, context=model, before="问")
+        texts = [candidate.text for candidate in ranked]
+        self.assertEqual(texts[0], "你")
+        self.assertEqual(set(texts), {"尼", "你", "拟"})
+        self.assertEqual(tuple(raw[i] for i in order), ranked)
+        # With no context the RIME order is untouched.
+        plain, _ = rank_candidates(raw)
+        self.assertEqual([candidate.text for candidate in plain], ["尼", "你", "拟"])
+
+    def test_context_requires_cjk_text_before_the_caret(self) -> None:
+        raw = (Candidate("尼"), Candidate("你"), Candidate("拟"))
+        model = CandidateContext(
+            unigram={"你": 10, "尼": 10, "拟": 10, "问": 10},
+            uni={"问": {"你": 100, "尼": 1}},
+            uni_total={"问": 101},
+        )
+        plain, _ = rank_candidates(raw)
+        expected = [candidate.text for candidate in plain]
+        self.assertEqual(expected, ["尼", "你", "拟"])
+        active, _ = rank_candidates(raw, context=model, before="问")
+        self.assertEqual([candidate.text for candidate in active], ["你", "拟", "尼"])
+        for before in ("", "   ", "。", "请问。", "问！", "问\n"):
+            ranked, _ = rank_candidates(raw, context=model, before=before)
+            self.assertEqual(
+                [candidate.text for candidate in ranked],
+                expected,
+                f"before={before!r}",
+            )
+
+    def test_context_reranks_multi_character_words(self) -> None:
+        raw = (Candidate("女孩"), Candidate("你好"))
+        model = CandidateContext(
+            unigram={"女": 10, "孩": 10, "你": 10, "好": 10, "跟": 10},
+            uni={
+                "跟": {"你": 100, "女": 1},
+                "你": {"好": 100},
+                "女": {"孩": 100},
+            },
+            uni_total={"跟": 101, "你": 100, "女": 100},
+        )
+        plain, _ = rank_candidates(raw)
+        self.assertEqual([candidate.text for candidate in plain], ["女孩", "你好"])
+        ranked, order = rank_candidates(raw, context=model, before="跟")
+        self.assertEqual([candidate.text for candidate in ranked], ["你好", "女孩"])
+        self.assertEqual(tuple(raw[i] for i in order), ranked)
+
+    def test_context_never_promotes_a_rare_variant(self) -> None:
+        raw = (Candidate("伱"), Candidate("你"))
+        model = CandidateContext(
+            unigram={"伱": 10, "你": 10, "问": 10},
+            uni={"问": {"伱": 1000, "你": 1}},
+            uni_total={"问": 1001},
+        )
+        ranked, order = rank_candidates(raw, context=model, before="问")
+        self.assertEqual([candidate.text for candidate in ranked], ["你", "伱"])
+        self.assertEqual(tuple(raw[i] for i in order), ranked)
 
 
 if __name__ == "__main__":

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import math
 from functools import lru_cache
 from pathlib import Path
 from typing import Sequence
@@ -101,34 +102,86 @@ def candidate_band(text: str) -> int:
     return 0
 
 
-def _ordered_groups(indices: list[int], candidates: Sequence[Candidate]) -> list[int]:
+# A word's context score is log P(word | context) plus a light wordfreq prior.
+# The prior breaks ties between context-neutral candidates and keeps known
+# words ahead of OOV compounds; the context term carries most of the signal.
+MULTI_PRIOR_WEIGHT = 0.5
+UNSEEN_CONTEXT_SCORE = -60.0
+LN10 = math.log(10.0)
+
+
+def _prior_log(text: str) -> float:
+    """Translate the quantized wordfreq Zipf score into a log-scale value."""
+    return candidate_score(text) / 100.0 * LN10
+
+
+def _ordered_groups(
+    indices: list[int],
+    candidates: Sequence[Candidate],
+    *,
+    context=None,
+    before: str = "",
+) -> list[int]:
     groups: dict[int, list[int]] = {}
     for i in indices:
         groups.setdefault(len(candidates[i].text), []).append(i)
+    use_context = (
+        context is not None and context.ready and context.active(before)
+    )
     order: list[int] = []
     for length, group in groups.items():
         if length > 1:
-            group.sort(key=lambda i: (-candidate_score(candidates[i].text), i))
+            if use_context:
+                scored: list[tuple[float, int]] = []
+                for i in group:
+                    text = candidates[i].text
+                    log_ctx = context.log_probability(text, before)
+                    prior = _prior_log(text)
+                    if log_ctx is None or math.isinf(log_ctx):
+                        score = prior
+                    else:
+                        score = log_ctx + MULTI_PRIOR_WEIGHT * prior
+                    scored.append((-score, i))
+                scored.sort()
+                group = [i for _, i in scored]
+            else:
+                group.sort(key=lambda i: (-candidate_score(candidates[i].text), i))
+        elif length == 1 and use_context:
+            scored = []
+            for i in group:
+                log_ctx = context.log_probability(candidates[i].text, before)
+                score = UNSEEN_CONTEXT_SCORE if log_ctx is None or math.isinf(log_ctx) else log_ctx
+                scored.append((-score, i))
+            scored.sort()
+            group = [i for _, i in scored]
         order.extend(group)
     return order
 
 
 def rank_candidates(
     candidates: Sequence[Candidate],
+    *,
+    context=None,
+    before: str = "",
 ) -> tuple[tuple[Candidate, ...], tuple[int, ...]]:
     """Return the displayed order and the original-index permutation.
 
     ``permutation[i]`` is the index in ``candidates`` of the candidate now at
     position ``i``.  Bands keep common candidates ahead of less common ones and
-    variants; inside a band, RIME's grouping by text length is preserved,
-    multi-character words are ordered by prior score, and single characters
-    keep their relative RIME order.  Variants keep their relative RIME order at
-    the end.
+    variants; inside a band, RIME's grouping by text length is preserved.
+    Without context, multi-character words are ordered by prior score and
+    single characters keep their relative RIME order.  With a ``CandidateContext``,
+    next-character likelihood reranks each length group using the text before
+    the caret; variants still keep their relative RIME order at the end.
     """
     bands: dict[int, list[int]] = {0: [], 1: [], 2: []}
     for i, candidate in enumerate(candidates):
         bands[candidate_band(candidate.text)].append(i)
-    order = _ordered_groups(bands[0], candidates)
-    order += _ordered_groups(bands[1], candidates)
+    order = _ordered_groups(
+        bands[0], candidates, context=context, before=before
+    )
+    order += _ordered_groups(
+        bands[1], candidates, context=context, before=before
+    )
     order += bands[2]
     return tuple(candidates[i] for i in order), tuple(order)

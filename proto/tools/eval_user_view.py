@@ -41,6 +41,7 @@ if str(PROTO) not in sys.path:
 
 from pypinyin import Style, lazy_pinyin  # noqa: E402
 
+from adapters.candidate_context import CandidateContext  # noqa: E402
 from adapters.context_model import ContextModel  # noqa: E402
 from adapters.english import EnglishBackend, EnglishLexicon, EnglishScoring  # noqa: E402
 from adapters.phrase_store import CompletionStore  # noqa: E402
@@ -871,6 +872,7 @@ def load_target_scenarios(path: Path) -> list[Scenario]:
 class Models:
     pinyin: PinyinLetterModel
     context: ContextModel
+    candidate_context: CandidateContext
     english: EnglishLexicon
 
     @classmethod
@@ -878,6 +880,7 @@ class Models:
         return cls(
             pinyin=PinyinLetterModel.from_dict(),
             context=ContextModel.load(),
+            candidate_context=CandidateContext.shared(),
             english=EnglishLexicon.from_data(),
         )
 
@@ -900,7 +903,9 @@ def open_view(models: Models, *, max_keys: int = DEFAULT_MAX_KEYS) -> Iterator[U
         session = Session(
             services={
                 Mode.CHINESE: ModeServices(
-                    backend=RimeBackend(bridge, sid),
+                    backend=RimeBackend(
+                        bridge, sid, candidate_context=models.candidate_context
+                    ),
                     scoring=PinyinScoring(models.pinyin, models.context),
                     provider=provider,
                 ),

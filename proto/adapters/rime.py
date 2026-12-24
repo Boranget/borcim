@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from core import Candidate, Composition
 
+from .candidate_context import CandidateContext
 from .candidate_ranking import rank_candidates
 from .rime_bridge import (
     XK_BackSpace,
@@ -36,9 +37,15 @@ from .rime_bridge import (
 
 
 class RimeBackend:
-    def __init__(self, bridge: RimeBridge, sid: int) -> None:
+    def __init__(
+        self,
+        bridge: RimeBridge,
+        sid: int,
+        candidate_context: CandidateContext | None = None,
+    ) -> None:
         self.bridge = bridge
         self.sid = sid
+        self._candidate_context = candidate_context
         # The text of the last segment RIME committed in this session.
         self._last_commit: str | None = None
         # Associations RIME offered for each committed segment (first page).
@@ -127,7 +134,9 @@ class RimeBackend:
         raw_page = tuple(
             Candidate(item.text, item.comment) for item in context.candidates
         )
-        page, order = rank_candidates(raw_page)
+        page, order = rank_candidates(
+            raw_page, context=self._candidate_context, before=before
+        )
         base = context.page_no * context.page_size
         selection = tuple(base + i for i in order)
         if context.preedit:

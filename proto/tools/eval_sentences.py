@@ -24,6 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "proto"))
 
+from adapters.candidate_context import CandidateContext  # noqa: E402
 from adapters.context_model import ContextModel  # noqa: E402
 from adapters.english import EnglishBackend, EnglishLexicon, EnglishScoring  # noqa: E402
 from adapters.phrase_store import CompletionStore  # noqa: E402
@@ -313,6 +314,7 @@ def run(provider, sentences: list[str], verbose: bool) -> None:
     user_dir = isolated_user_proto()
     model = PinyinLetterModel.from_dict()
     context = ContextModel.load()
+    candidate_context = CandidateContext.shared()
     english = EnglishLexicon.from_data()
     bridge = RimeBridge(
         user_data_dir=user_dir,
@@ -333,7 +335,9 @@ def run(provider, sentences: list[str], verbose: bool) -> None:
                 session = Session(
                     services={
                         Mode.CHINESE: ModeServices(
-                            backend=RimeBackend(bridge, sid),
+                            backend=RimeBackend(
+                                bridge, sid, candidate_context=candidate_context
+                            ),
                             scoring=PinyinScoring(model, context),
                             provider=provider,
                         ),
