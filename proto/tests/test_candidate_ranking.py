@@ -130,6 +130,60 @@ class CandidateRankingTest(unittest.TestCase):
         self.assertEqual([candidate.text for candidate in ranked], ["你好", "女孩"])
         self.assertEqual(tuple(raw[i] for i in order), ranked)
 
+    def test_local_word_transition_reranks_equal_single_char_candidates(self) -> None:
+        raw = (Candidate("新"), Candidate("信"))
+        model = CandidateContext(
+            unigram={"微": 10, "新": 10, "信": 10},
+            uni={"微": {"新": 50, "信": 50}},
+            uni_total={"微": 100},
+            lex={"微": {"信": 5.0}},
+        )
+        plain, _ = rank_candidates(raw)
+        self.assertEqual([c.text for c in plain], ["新", "信"])
+        ranked, order = rank_candidates(raw, context=model, before="微")
+        self.assertEqual([c.text for c in ranked], ["信", "新"])
+        self.assertEqual(tuple(raw[i] for i in order), ranked)
+        self.assertEqual(
+            [c.text for c in rank_candidates(raw, context=model, before="。")[0]],
+            ["新", "信"],
+        )
+
+    def test_numeric_prior_reranks_single_char_candidates(self) -> None:
+        raw = (Candidate("人"), Candidate("零"), Candidate("〇"), Candidate("月"))
+        model = CandidateContext(
+            unigram={"二": 10, "百": 10, "人": 10, "零": 10, "〇": 10, "月": 10},
+            uni={"二": {"人": 25, "零": 25, "〇": 25, "月": 25}},
+            uni_total={"二": 100},
+        )
+        plain, _ = rank_candidates(raw)
+        self.assertEqual(
+            [c.text for c in plain], ["人", "零", "〇", "月"]
+        )
+        ranked, order = rank_candidates(raw, context=model, before="二")
+        texts = [c.text for c in ranked]
+        self.assertEqual(texts[0], "〇")
+        self.assertLess(texts.index("月"), texts.index("人"))
+        self.assertEqual(tuple(raw[i] for i in order), ranked)
+        after_bai = rank_candidates(raw, context=model, before="百")[0]
+        self.assertEqual(after_bai[0].text, "零")
+
+    def test_top_raw_candidates_get_a_small_context_anchor(self) -> None:
+        raw = (Candidate("你"), Candidate("我"), Candidate("他"))
+        mild = CandidateContext(
+            unigram={"问": 10, "你": 10, "我": 10, "他": 10},
+            uni={"问": {"你": 300, "我": 300, "他": 400}},
+            uni_total={"问": 1000},
+        )
+        strong = CandidateContext(
+            unigram={"问": 10, "你": 10, "我": 10, "他": 10},
+            uni={"问": {"你": 50, "我": 50, "他": 900}},
+            uni_total={"问": 1000},
+        )
+        mild_ranked, _ = rank_candidates(raw, context=mild, before="问")
+        self.assertEqual([c.text for c in mild_ranked], ["你", "我", "他"])
+        strong_ranked, _ = rank_candidates(raw, context=strong, before="问")
+        self.assertEqual(strong_ranked[0].text, "他")
+
     def test_context_never_promotes_a_rare_variant(self) -> None:
         raw = (Candidate("伱"), Candidate("你"))
         model = CandidateContext(

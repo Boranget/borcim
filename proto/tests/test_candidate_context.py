@@ -136,6 +136,52 @@ class CandidateContextTest(unittest.TestCase):
         self.assertAlmostEqual(after_unseen, math.log(global_p))
         self.assertAlmostEqual(model.boost("你", "明天"), 0.0)
 
+    def test_ideographic_zero_is_cjk_and_scores_after_two(self) -> None:
+        self.assertTrue(module.is_cjk("〇"))
+        model = CandidateContext(
+            unigram={"二": 10, "〇": 10, "零": 10},
+            uni={"二": {"〇": 90, "零": 10}},
+            uni_total={"二": 100},
+        )
+        zero = model.log_probability("〇", "二")
+        ling = model.log_probability("零", "二")
+        assert zero is not None and ling is not None
+        self.assertTrue(math.isfinite(zero))
+        self.assertGreater(zero, ling)
+
+    def test_local_word_transition_boost_and_round_trip(self) -> None:
+        model = CandidateContext(
+            unigram={"微": 10, "信": 10},
+            uni={"微": {"信": 10}},
+            uni_total={"微": 10},
+            lex={"微": {"信": 5.0}},
+        )
+        expected = module.LEX_BONUS + module.LEX_WEIGHT * 5.0
+        self.assertAlmostEqual(model.lexical_boost("信", "微"), expected)
+        self.assertEqual(model.lexical_boost("信", "请"), 0.0)
+        self.assertEqual(model.lexical_boost("信", ""), 0.0)
+        self.assertEqual(model.lexical_boost("微信", "微"), 0.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "context.json.gz"
+            model.save(path)
+            loaded = CandidateContext.load(path)
+            self.assertEqual(loaded.lex, model.lex)
+
+    def test_numeric_prior_prefers_sequences_units_and_zero_form(self) -> None:
+        model = CandidateContext(unigram={"二": 10, "百": 10, "十": 10})
+        self.assertGreater(model.numeric_boost("〇", "二"), 0.0)
+        self.assertGreater(
+            model.numeric_boost("〇", "二"), model.numeric_boost("零", "二")
+        )
+        self.assertGreater(
+            model.numeric_boost("零", "百"), model.numeric_boost("〇", "百")
+        )
+        self.assertGreater(model.numeric_boost("月", "十"), 0.0)
+        self.assertGreater(model.numeric_boost("一", "第"), 0.0)
+        self.assertEqual(model.numeric_boost("人", "二"), 0.0)
+        self.assertEqual(model.numeric_boost("月", "我"), 0.0)
+        self.assertEqual(model.numeric_boost("月", ""), 0.0)
+
     def test_active_context_ignores_empty_punctuation_and_blank_text(self) -> None:
         model = CandidateContext(
             unigram={"问": 10, "你": 10},
@@ -192,6 +238,13 @@ class CandidateContextTest(unittest.TestCase):
             self.skipTest("candidate_context.json.gz has not been built")
         self.assertGreater(model.boost("们", "我"), model.boost("也", "我"))
         self.assertGreater(model.boost("们", "我"), 0.0)
+        self.assertIn("〇", model.unigram)
+        zero = model.log_probability("〇", "二")
+        assert zero is not None
+        self.assertTrue(math.isfinite(zero))
+        self.assertTrue(model.lex)
+        self.assertGreater(model.lexical_boost("信", "微"), 0.0)
+        self.assertGreater(model.numeric_boost("〇", "二"), 0.0)
 
 
 if __name__ == "__main__":

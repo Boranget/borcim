@@ -315,19 +315,22 @@ def run(
     verbose: bool = False,
     digits: bool = False,
 ) -> dict[str, tuple[list[dict], dict]]:
-    user_dir = isolated_user_proto()
     model = PinyinLetterModel.from_dict()
     context = ContextModel.load()
     candidate_context = CandidateContext.shared()
     english = EnglishLexicon.from_data()
-    bridge = RimeBridge(
-        user_data_dir=user_dir,
-        log_dir=user_dir.parent / "logs",
-    )
     reports: dict[str, tuple[list[dict], dict]] = {}
 
-    try:
-        for keypad in keypads:
+    for keypad in keypads:
+        # Each layout gets its own clean user dir and RIME bridge.  Sharing one
+        # learner across layouts would let the layout that ran first warm the
+        # second one up, turning an A/B comparison into cold vs. warm.
+        user_dir = isolated_user_proto()
+        bridge = RimeBridge(
+            user_data_dir=user_dir,
+            log_dir=user_dir.parent / "logs",
+        )
+        try:
             # A fresh phrase store per layout: both layouts must start from the
             # same history and learn the same sentence sequence in the same order.
             provider = PhraseSuggestions(
@@ -435,9 +438,9 @@ def run(
                 },
             }
             reports[keypad.value] = (results, summary)
-    finally:
-        bridge.finalize()
-        shutil.rmtree(user_dir.parent, ignore_errors=True)
+        finally:
+            bridge.finalize()
+            shutil.rmtree(user_dir.parent, ignore_errors=True)
     return reports
 
 

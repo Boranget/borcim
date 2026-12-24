@@ -8,12 +8,16 @@ Chinese corpus:
 * ``unigram``: global character frequency, used as the backoff distribution;
 * ``uni``: next character counts after the previous character;
 * ``bi``: next character counts after the previous two characters;
-* ``start``: character counts at the start of a sentence.
+* ``start``: character counts at the start of a sentence;
+* ``lex``: word-level transition hints distilled from the local RIME
+  vocabulary, candidate prior and built-in TV phrases.
 
 Counts are pruned to a small top-K per context, so the shipped asset stays
 small and lookups are sub-millisecond.  The model only provides scores; it
 never filters candidates, and the static candidate prior remains the main
-ordering signal whenever the context is unknown.
+ordering signal whenever the context is unknown.  Besides corpus n-grams,
+local dictionary transitions help proper nouns and number/date sequences
+without consulting the evaluation corpus.
 """
 
 from __future__ import annotations
@@ -48,11 +52,32 @@ W_GLOBAL_BACKOFF = 0.22
 W_START = 0.55
 W_START_GLOBAL = 0.45
 
+# Local dictionary transitions.  A candidate that completes a known word
+# gets a small bonus; longer/frequent words add a little more up to a cap.
+LEX_BONUS = 1.5
+LEX_WEIGHT = 0.35
+LEX_WEIGHT_CAP = 12.0
+
+# Numeric/date continuation.  Chinese numerals, dates and units form strong
+# local sequences (二〇二六年十二月, 三百五十九块).  When the previous
+# character is already part of such a sequence, numeric followers get a
+# modest boost; the standard zero glyph for the surrounding style gets a
+# stronger tie-break because corpora rarely contain ``二〇二六``.
+NUMERIC_BONUS = 1.5
+ZERO_FORM_BONUS = 8.0
+NUMERAL_CHARS = frozenset("〇零一二三四五六七八九十百千万亿两几")
+UNIT_CHARS = frozenset("年月日号点分秒元块角毛斤米度岁")
+NUMERIC_TRIGGERS = NUMERAL_CHARS | UNIT_CHARS | frozenset("第")
+NUMERIC_CANDIDATES = NUMERAL_CHARS | UNIT_CHARS
+DIGIT_CHARS = frozenset("〇零一二三四五六七八九")
+POWER_CHARS = frozenset("百千万亿")
+
 
 def is_cjk(ch: str) -> bool:
-    """BMP ideographs plus extensions B-F (rare names, wikis)."""
+    """BMP ideographs plus extensions B-F and the ideographic zero ``〇``."""
     return (
         "\u3400" <= ch <= "\u9fff"
+        or ch == "\u3007"
         or "\uf900" <= ch <= "\ufaff"
         or "\U00020000" <= ch <= "\U0002fa1f"
     )
@@ -70,6 +95,7 @@ class CandidateContext:
         bi: dict[str, dict[str, int]] | None = None,
         uni_total: dict[str, int] | None = None,
         bi_total: dict[str, int] | None = None,
+        lex: dict[str, dict[str, float]] | None = None,
         path: Optional[Path] = None,
     ) -> None:
         self.unigram = unigram or {}
@@ -80,6 +106,7 @@ class CandidateContext:
         # though the table only keeps its most frequent followers.
         self.uni_total = uni_total or {}
         self.bi_total = bi_total or {}
+        self.lex = lex or {}
         self.path = path
         self._unigram_total = sum(self.unigram.values())
         self._start_total = sum(self.start.values())
@@ -104,6 +131,7 @@ class CandidateContext:
             bi=payload.get("bi", {}),
             uni_total=payload.get("uni_total", {}),
             bi_total=payload.get("bi_total", {}),
+            lex=payload.get("lex", {}),
             path=path,
         )
 
@@ -123,6 +151,7 @@ class CandidateContext:
             "bi": self.bi,
             "uni_total": self.uni_total,
             "bi_total": self.bi_total,
+            "lex": self.lex,
         }
         opener = gzip.open if path.suffix == ".gz" else open
         with opener(path, "wt", encoding="utf-8") as fh:
@@ -236,6 +265,35 @@ class CandidateContext:
                 return None
             total += math.log(p)
         return total
+
+    def lexical_boost(self, text: str, before: str = "") -> float:
+        """Bonus for a single character completing a known local word."""
+        if len(text) != 1 or not is_cjk(text):
+            return 0.0
+        tail = self._tail(before)
+        if not tail:
+            return 0.0
+        weight = self.lex.get(tail[-1], {}).get(text, 0.0)
+        if weight <= 0.0:
+            return 0.0
+        return LEX_BONUS + LEX_WEIGHT * min(float(weight), LEX_WEIGHT_CAP)
+
+    def numeric_boost(self, text: str, before: str = "") -> float:
+        """Prior for continuing numeric/date/unit sequences."""
+        if len(text) != 1 or text not in NUMERIC_CANDIDATES:
+            return 0.0
+        tail = self._tail(before)
+        if not tail:
+            return 0.0
+        previous = tail[-1]
+        if previous not in NUMERIC_TRIGGERS:
+            return 0.0
+        bonus = NUMERIC_BONUS
+        if text == "〇" and previous in DIGIT_CHARS:
+            bonus += ZERO_FORM_BONUS
+        elif text == "零" and previous in POWER_CHARS:
+            bonus += ZERO_FORM_BONUS
+        return bonus
 
     def boost(self, text: str, before: str = "") -> float:
         """Log-likelihood ratio over the unigram baseline (0 = no signal)."""

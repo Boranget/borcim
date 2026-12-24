@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 for path in (ROOT / "proto", ROOT / "proto" / "tools", ROOT / "proto" / "tests"):
@@ -12,8 +14,10 @@ for path in (ROOT / "proto", ROOT / "proto" / "tools", ROOT / "proto" / "tests")
         sys.path.insert(0, str(path))
 
 import eval_experience as ee  # noqa: E402
+from adapters.candidate_context import CandidateContext  # noqa: E402
 from app.session import ModeServices, Session  # noqa: E402
 from core import Click, Mode  # noqa: E402
+from core.state import Keypad  # noqa: E402
 from fakes import FakeBackend, FakeProvider, FakeScoring  # noqa: E402
 
 
@@ -83,6 +87,59 @@ class AssociationObservationTest(unittest.TestCase):
         driver = ee.TimedDriver(bare)
         ee.observe_associations(driver, "你好")
         self.assertEqual(driver.association_offers, 0)
+
+
+class LayoutIsolationTest(unittest.TestCase):
+    def test_each_layout_gets_its_own_user_dir_and_bridge(self) -> None:
+        created: list[Path] = []
+        bridges: list[object] = []
+
+        class FakeBridge:
+            def __init__(self, *, user_data_dir: Path, log_dir: Path | None = None):
+                self.user_dir = user_data_dir
+                self.finalized = False
+                bridges.append(self)
+
+            def finalize(self) -> None:
+                self.finalized = True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            counter = {"n": 0}
+
+            def isolated() -> Path:
+                counter["n"] += 1
+                root = Path(tmp) / f"run{counter['n']}"
+                user_dir = root / "user_proto"
+                user_dir.mkdir(parents=True)
+                created.append(user_dir)
+                return user_dir
+
+            with (
+                mock.patch.object(ee, "isolated_user_proto", side_effect=isolated),
+                mock.patch.object(ee, "RimeBridge", FakeBridge),
+                mock.patch.object(ee.PinyinLetterModel, "from_dict", return_value=None),
+                mock.patch.object(ee.ContextModel, "load", return_value=None),
+                mock.patch.object(
+                    ee.CandidateContext, "shared", return_value=CandidateContext()
+                ),
+                mock.patch.object(ee.EnglishLexicon, "from_data", return_value=None),
+            ):
+                reports = ee.run(
+                    [],
+                    keypads=(Keypad.FULL, Keypad.T9),
+                    digits=True,
+                )
+
+            self.assertEqual(set(reports), {"full", "t9"})
+            self.assertEqual(len(created), 2)
+            self.assertEqual(len(bridges), 2)
+            self.assertNotEqual(created[0], created[1])
+            self.assertEqual(
+                [bridge.user_dir for bridge in bridges],  # type: ignore[attr-defined]
+                created,
+            )
+            self.assertTrue(all(bridge.finalized for bridge in bridges))  # type: ignore[attr-defined]
+            self.assertTrue(all(not path.parent.exists() for path in created))
 
 
 if __name__ == "__main__":

@@ -9,14 +9,24 @@ The output ``proto/data/candidate_context.json.gz`` contains:
 * for each common previous character, its top-K next characters;
 * for the most frequent previous character pairs, their top-K next characters.
 
-Only GB2312 characters from ``candidate_prior.json.gz`` are counted.  Rarer
-characters keep their static-prior band at the end of a candidate page, so
-excluding them keeps the asset compact without hurting reachable candidates.
+Only characters from ``candidate_prior.json.gz`` plus the ideographic zero
+``〇`` are counted.  Rarer characters keep their static-prior band at the end
+of a candidate page, so excluding them keeps the corpus tables compact without
+hurting reachable candidates.
+
+The output also carries a compact ``lex`` table distilled from the already
+shipped local language data (RIME vocabulary, candidate prior and built-in TV
+phrases).  Local word transitions help proper nouns and cross-word contexts
+that a corpus count prunes away; they are built offline and stay out of
+``core`` and the front end.
 """
 
 from __future__ import annotations
 
 import argparse
+import gzip
+import json
+import math
 import sys
 from collections import Counter
 from pathlib import Path
@@ -33,12 +43,18 @@ from adapters.candidate_context import (  # noqa: E402
 from adapters.candidate_ranking import common_chars  # noqa: E402
 from build_context_model import head, read_corpus  # noqa: E402
 
-UNI_TOP = 24
-BI_TOP = 8
+DATA_DIR = PROTO / "data"
+VOCAB_PATH = DATA_DIR / "vocab.json.gz"
+PRIOR_PATH = DATA_DIR / "candidate_prior.json.gz"
+PHRASES_PATH = DATA_DIR / "phrases.json"
+LEXICON_WEIGHT_CAP = 10.0
+
+UNI_TOP = 96
+BI_TOP = 24
 # Pairs below this count are too sparse for a trigram row to mean much.
 MIN_PAIR = 12
 # Cap on trigram rows kept; the most frequent pairs carry the useful signal.
-TRI_ROWS = 30_000
+TRI_ROWS = 150_000
 
 
 def _scan(
@@ -82,6 +98,35 @@ def _scan(
     return records, chars
 
 
+def build_lexicon(common: set[str]) -> dict[str, dict[str, float]]:
+    """Collect bigram transition hints from shipped local language data."""
+    lex: dict[str, dict[str, float]] = {}
+
+    def add_word(word: str, weight: float) -> None:
+        chars = list(word)
+        if len(chars) < 2 or not all(ch in common for ch in chars):
+            return
+        weight = min(LEXICON_WEIGHT_CAP, float(weight))
+        for i in range(1, len(chars)):
+            prev, nxt = chars[i - 1], chars[i]
+            row = lex.setdefault(prev, {})
+            if weight > row.get(nxt, 0.0):
+                row[nxt] = round(weight, 3)
+
+    with gzip.open(VOCAB_PATH, "rt", encoding="utf-8") as fh:
+        vocab = json.load(fh)
+    for word, _code, freq in vocab["entries"]:
+        add_word(word, 1.0 + 0.5 * math.log1p(max(0, freq)))
+    with gzip.open(PRIOR_PATH, "rt", encoding="utf-8") as fh:
+        prior = json.load(fh)
+    for word, score in prior["words"]:
+        add_word(word, max(1.0, (score - 300) / 40.0))
+    phrases = json.loads(PHRASES_PATH.read_text(encoding="utf-8"))
+    for item in phrases:
+        add_word(item["text"], 6.0 + 2.0 * item.get("weight", 1))
+    return lex
+
+
 def build(
     corpus: Path,
     *,
@@ -91,8 +136,12 @@ def build(
     bi_top: int = BI_TOP,
     min_pair: int = MIN_PAIR,
     tri_rows: int = TRI_ROWS,
+    include_lexicon: bool = True,
 ) -> CandidateContext:
     common = set(common_chars())
+    # ``〇`` is the ideographic zero used in dates (二〇二六年) and is not in
+    # the GB2312 prior table, but it still carries numeric context.
+    common.add("\u3007")
 
     unigram: Counter[str] = Counter()
     start: Counter[str] = Counter()
@@ -151,6 +200,12 @@ def build(
 
     bi_total = {key: sum(row.values()) for key, row in raw_bi.items()}
     bi = {key: dict(row.most_common(bi_top)) for key, row in raw_bi.items()}
+    lex = build_lexicon(common) if include_lexicon else {}
+    if lex:
+        print(
+            f"lexicon: {len(lex):,} rows, "
+            f"{sum(len(row) for row in lex.values()):,} transitions"
+        )
     return CandidateContext(
         unigram=dict(unigram),
         start=dict(start),
@@ -158,6 +213,7 @@ def build(
         bi=bi,
         uni_total=uni_total,
         bi_total=bi_total,
+        lex=lex,
     )
 
 
@@ -171,6 +227,11 @@ def main() -> None:
     parser.add_argument("--bi-top", type=int, default=BI_TOP)
     parser.add_argument("--min-pair", type=int, default=MIN_PAIR)
     parser.add_argument("--tri-rows", type=int, default=TRI_ROWS)
+    parser.add_argument(
+        "--no-lexicon",
+        action="store_true",
+        help="omit transitions distilled from local dictionary data",
+    )
     args = parser.parse_args()
 
     model = build(
@@ -181,12 +242,14 @@ def main() -> None:
         bi_top=args.bi_top,
         min_pair=args.min_pair,
         tri_rows=args.tri_rows,
+        include_lexicon=not args.no_lexicon,
     )
     path = model.save(args.out)
     size = path.stat().st_size
     print(
         f"wrote {len(model.unigram):,} unigrams, {len(model.uni):,} uni rows, "
-        f"{len(model.bi):,} trigram rows -> {path} ({size / 1024:.0f} KiB)"
+        f"{len(model.bi):,} trigram rows, {len(model.lex):,} lex rows "
+        f"-> {path} ({size / 1024:.0f} KiB)"
     )
 
 

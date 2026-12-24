@@ -108,6 +108,10 @@ def candidate_band(text: str) -> int:
 MULTI_PRIOR_WEIGHT = 0.5
 UNSEEN_CONTEXT_SCORE = -60.0
 LN10 = math.log(10.0)
+# RIME's own top two single-character candidates carry a small anchor so a
+# shallow context model cannot push them far down on weak evidence.
+BASE_TOP_POSITIONS = 2
+BASE_TOP_BONUS = 0.5
 
 
 def _prior_log(text: str) -> float:
@@ -148,9 +152,17 @@ def _ordered_groups(
                 group.sort(key=lambda i: (-candidate_score(candidates[i].text), i))
         elif length == 1 and use_context:
             scored = []
-            for i in group:
-                log_ctx = context.log_probability(candidates[i].text, before)
-                score = UNSEEN_CONTEXT_SCORE if log_ctx is None or math.isinf(log_ctx) else log_ctx
+            for position, i in enumerate(group):
+                text = candidates[i].text
+                log_ctx = context.log_probability(text, before)
+                if log_ctx is None or math.isinf(log_ctx):
+                    score = UNSEEN_CONTEXT_SCORE
+                else:
+                    score = log_ctx
+                score += context.lexical_boost(text, before)
+                score += context.numeric_boost(text, before)
+                if position < BASE_TOP_POSITIONS:
+                    score += BASE_TOP_BONUS
                 scored.append((-score, i))
             scored.sort()
             group = [i for _, i in scored]
@@ -172,7 +184,9 @@ def rank_candidates(
     Without context, multi-character words are ordered by prior score and
     single characters keep their relative RIME order.  With a ``CandidateContext``,
     next-character likelihood reranks each length group using the text before
-    the caret; variants still keep their relative RIME order at the end.
+    the caret, augmented for single characters by local word transitions, a
+    numeric/date continuation prior and a small anchor for RIME's top two
+    candidates; variants still keep their relative RIME order at the end.
     """
     bands: dict[int, list[int]] = {0: [], 1: [], 2: []}
     for i, candidate in enumerate(candidates):

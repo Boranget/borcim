@@ -317,9 +317,9 @@ cost(action, cell) =
 - `adapters/scoring.py` 提供字母权重和候选上下文加权：拼音内部用音节前缀模型，
   preedit 为空时用上下文模型 + 词首分布。
 - `adapters/candidate_context.py` 读取 `proto/data/candidate_context.json.gz`：
-  字符 unigram、前 1 字/前 2 字条件分布和句首分布，在中文上下文可用时对同带
-  候选重排，无上下文（空串、空白、标点/换行结尾）不启用。`RimeBackend` 把
-  `before` 传给 `rank_candidates`，26 键与九键共用同一套排序；
+  字符 unigram、前 1 字/前 2 字条件分布、句首分布和本地词典词转移表 `lex`，
+  在中文上下文可用时对同带候选重排，无上下文（空串、空白、标点/换行结尾）不启用。
+  `RimeBackend` 把 `before` 传给 `rank_candidates`，26 键与九键共用同一套排序；
   `CandidateContext.shared()` 进程级缓存模型，支持 `BORCIM_CANDIDATE_CONTEXT=0`
   关闭和 `BORCIM_CANDIDATE_CONTEXT_MODEL` 指定模型路径（`bootstrap.py` 和评测
   工具都走这个入口）。
@@ -411,14 +411,26 @@ cost(action, cell) =
   多字词按先验分排序，单字保留 RIME 原始顺序，避免把不常用但同音的常用字
   打乱。
 - `adapters/candidate_context.py` 另加载字符级上下文模型
-  `proto/data/candidate_context.json.gz`（约 1290 KiB，5,369 个单字、5,324 个
-  前一字行、30,000 个前两字 trigram 行；由
-  `proto/tools/build_candidate_context.py` 从 LCCC 训练语料的 200 万行构建）。
-  单字按 `log P(字 | 前一/前两字)` 排序，多字词按
+  `proto/data/candidate_context.json.gz`（约 7.1 MiB / 7,312 KiB：5,370 个单字、
+  5,325 个前一字行、129,408 个前两字 trigram 行，以及 5,601 行 / 282,904 条
+  本地词转移；由 `proto/tools/build_candidate_context.py` 从 LCCC 训练语料的
+  200 万行构建）。模型统计 `candidate_prior.json.gz` 中的常用字并额外纳入
+  `〇`，按 top-K 裁剪 uni/bi 行。单字按 `log P(字 | 前一/前两字)` 排序，多字词按
   `log P(词 | 前文) + 0.5 × 静态词频先验` 排序；行内未出现的候选按全局字符分布
-  平滑回退，避免裁剪行把生僻候选判死。模型不删候选：三带、词长分组、生僻字置后
-  和 RIME 原始索引映射全部保持不变；空上下文、空白或句末标点/换行后直接走旧排序。
-  当前 26 键和九键通过 `RimeBackend.composition(before)` 共用这条路径。
+  平滑回退，避免裁剪行把生僻候选判死。在此基础上叠加三条通用规则，均不读取
+  评测语料：
+  - 本地词典词转移：构建期从随仓库发布的 `vocab.json.gz`、`candidate_prior.json.gz`
+    和 `phrases.json` 汇总相邻字转移表 `lex`；单字候选接上已知词时加
+    `1.5 + 0.35 × min(权重, 12)` 的小加成，帮助专名和短语里的低频字。
+  - 数字/日期续写先验：前一字是数字、日期单位或「第」时，数字和单位后继加
+    1.5；`〇` 接在数字后、`零` 接在「百千万亿」后额外 +8，稳定
+    `二〇二六` / `一千零二` 这类写法。
+  - 原排序锚定：同带同词长的单字组里，RIME 原始前 2 个候选保留 +0.5 的小锚，
+    防止浅层上下文在弱证据下把原始首选压得过低。
+  `〇` 也按 CJK 字符纳入上下文统计，避免日期候选被当成未知字符。模型不删候选：
+  三带、词长分组、生僻字置后和 RIME 原始索引映射全部保持不变；空上下文、空白或
+  句末标点/换行后直接走旧排序。当前 26 键和九键通过
+  `RimeBackend.composition(before)` 共用这条路径。
 - `RimeBackend` 把显示页的候选项映射回 RIME 全局菜单索引
   （`page_no * page_size + 原页内下标`）存在 `_selection`；`select`、Enter
   提交、空格提交、翻页后的候选选择和预测都以显示气泡为准，显示 `你好` 就
@@ -467,7 +479,7 @@ proto/ports/
 proto/adapters/
   rime.py / rime_bridge.py      RIME 后端与 ctypes 桥
   candidate_ranking.py          候选词频/字频先验重排（生僻字降权、稳定置换）
-  candidate_context.py          字符级 n-gram 上下文模型（前 1–2 字 -> 下一字/词重排）
+  candidate_context.py          字符级 n-gram + 本地词转移/数字先验上下文模型
   english.py                    英文词库、单词候选/纠错、下一词联想、字母评分
   scoring.py / pinyin_model.py  音节前缀 + 词首字母 + 现代词转移
   context_model.py              上 1–2 字 -> 下一个字的首字母分布
@@ -485,7 +497,7 @@ proto/tools/    评测、语料/词库构建、截图
 proto/data/phrases.json            TV 场景短语库
 proto/data/english.json.gz         英文词频 + TV 高频词 + 下一词 bigram
 proto/data/context_model.json.gz   LCCC 首字母上下文模型（约 300 KB）
-proto/data/candidate_context.json.gz  字符级上下文模型（约 1290 KiB）
+proto/data/candidate_context.json.gz  字符级上下文模型 + 本地词转移（约 7.1 MiB）
 proto/data/candidate_prior.json.gz  候选排序先验：GB2312 汉字 + 常用词（约 306 KB）
 proto/data/vocab.json.gz           搜狗细胞词库 + jieba 频次（约 3.4 MB）
 proto/tools/corpus/experience.tsv  混合中英文评测语料
@@ -508,23 +520,26 @@ models/                            本地 ONNX 模型（git 忽略）
   标签筛选，`--keypad full|t9|both` 选择 26 键或九键驱动（`both` 默认，两个布局
   各用独立的短语库从相同历史起跑，并打印对比表），`--digits` 在有数字键的设备上
   用物理数字键直输九键字母组/空格/符号和数字层数字，`--json` 输出按布局分组的
-  明细。测试和评测都从隔离的干净 userdb 开始，避免学习结果污染后续运行；
-  设置 `BORCIM_CANDIDATE_CONTEXT=0` 可关闭上下文候选重排做对照，
+  明细。每个布局都在循环内独立创建 `isolated_user_proto()` 干净 userdb 和
+  `RimeBridge`，结束后独立 `finalize()` 清理，不跨布局复用 userdb，也不写
+  `metrics.jsonl`、不加载 LLM；`test_eval_experience.py::LayoutIsolationTest`
+  回归这条约束。设置 `BORCIM_CANDIDATE_CONTEXT=0` 可关闭上下文候选重排做对照，
   `BORCIM_CANDIDATE_CONTEXT_MODEL` 可指定模型文件。当前
-  114/114 全通过：默认五键路径 26 键 6468 键（7.44 键/字）、九键 7088 键
-  （8.16 键/字，含方向键与 Enter）；九键每条按一次 `fn:keypad` 切换，中英文
-  数字码由各自后端解歧义。26 键 / 九键对照：候选选择 666 / 644 次，联想命中
-  81/404（20.0%）/ 91/387（23.5%），接受联想 89 / 100 次（九键默认环 10 格会
-  露出更多联想气泡），默认路径进程内 dispatch 延迟中位 6.4 / 4.6 ms、p95
-  16.8 / 14.1 ms（延迟随机器负载波动）。
-  开启 `--digits` 后同样 114/114：26 键 6460 键（7.43 键/字，数字层 5 次物理
-  数字直输），九键 3706 键（4.26 键/字，1954 次数字键直输，方向键 932 次：
-  候选 660、联想 150、其他 122，字母方向键为 0），比当前默认九键 7088 键少
-  3382 键。相对关闭上下文模型的同路径基线（`BORCIM_CANDIDATE_CONTEXT=0`：
-  26 键 7191 键、九键 3731 键，方向键 4110 / 991，候选方向键 812 / 652），
-  上下文重排把 26 键降到 6460 键（-731）、九键降到 3706 键（-25）；26 键候选
-  选择 687 → 666 次，联想命中 61/417 → 81/404（接受 68 → 89 次），九键候选
-  方向键 652 → 660（+8），但总方向键因联想/其他下降从 991 降到 932。
+  114/114 全通过：默认五键路径 26 键 6274 键（7.22 键/字）、九键 6960 键
+  （8.01 键/字，含方向键与 Enter）；九键每条按一次 `fn:keypad` 切换，中英文
+  数字码由各自后端解歧义。26 键 / 九键对照：候选选择 661 / 644 次，联想命中
+  84/400（21.0%）/ 91/387（23.5%），接受联想 94 / 100 次（九键默认环 10 格会
+  露出更多联想气泡），默认路径进程内 dispatch 延迟中位 12.3 / 11.3 ms、p95
+  35.0 / 52.0 ms（延迟随机器负载波动）。
+  开启 `--digits` 后同样 114/114：26 键 6266 键（7.21 键/字，数字层 5 次物理
+  数字直输），九键 3598 键（4.14 键/字，1954 次数字键直输，方向键 816 次：
+  候选 540、联想 144、其他 132，字母方向键为 0），比当前默认九键 6960 键少
+  3362 键。相对关闭上下文模型的同路径基线（`BORCIM_CANDIDATE_CONTEXT=0`：
+  26 键 7191 键、九键 4602 键，方向键 4110 / 1676，候选方向键 812 / 1344），
+  上下文重排把 26 键降到 6266 键（-925）、九键降到 3598 键（-1004）；候选
+  方向键 812 → 223、1344 → 540，方向键总量 4110 → 3430、1676 → 816；26 键
+  候选选择 687 → 661 次、联想命中 61/417 → 84/400（接受 68 → 94 次），九键
+  候选选择保持 644 次、联想命中保持 91/387（接受 100 次）。
 - `proto/tools/eval_user_view.py`：只读公开快照的用户视角交互回归（只取气泡
   `kind/label/hint`、焦点、层、键盘布局、中英、preedit、committed 等可见字段，
   拿不到动作 id 和投影内部），用方向键 + Enter 和物理数字键驱动；不经过 FastAPI
@@ -537,16 +552,18 @@ models/                            本地 ONNX 模型（git 忽略）
   缺符号时自动打开符号层）。当前 11/11 通过。
   `--corpus proto/tools/corpus/titles_2026.tsv` 覆盖 6 部 2026 电影和 6 部 2026
   剧集名称（含 `！` 等全角符号），12 个目标 × 2 布局共 24/24 通过：26 键合计
-  562 键 / 344 方向键，九键合计 433 键 / 197 方向键（141 次物理数字键），这组
-  标题上九键少 129 键（约 23%）和 147 次方向键（约 43%）。它仍是脚本模拟前端
+  532 键 / 321 方向键，九键合计 405 键 / 171 方向键（141 次物理数字键），这组
+  标题上九键少 127 键（约 23.9%）和 150 次方向键（约 46.7%）。它仍是脚本模拟前端
   快照视角，不是真人可用性测试。
 - `proto/tools/build_english.py`：从 `wordfreq` 和英文短语语料重建
   `proto/data/english.json.gz`。
 - `proto/tools/build_candidate_prior.py`：从 `wordfreq` 重建
   `proto/data/candidate_prior.json.gz`（GB2312 汉字层级 + 常用词先验）。
 - `proto/tools/build_candidate_context.py`：从 LCCC 训练语料重建
-  `proto/data/candidate_context.json.gz`（例如
-  `python -X utf8 proto/tools/build_candidate_context.py .cache/lccc_base_train.jsonl.gz --limit 2000000`）。
+  `proto/data/candidate_context.json.gz`，并默认合并本地 `vocab.json.gz` /
+  `candidate_prior.json.gz` / `phrases.json` 的相邻字转移表（`--no-lexicon`
+  可省略）；例如
+  `python -X utf8 proto/tools/build_candidate_context.py .cache/lccc_base_train.jsonl.gz --limit 2000000`。
 - `proto/tools/eval_first_letters.py`：每个词首字母排第几、要几次方向键。
 - `proto/tools/eval_layout.py`：每次按键后网格 churn、动作移动、焦点位移。
 - `proto/tools/eval_llm.py`：小模型在真实停顿处的命中率/延迟。
@@ -576,6 +593,7 @@ models/                            本地 ONNX 模型（git 忽略）
 - [x] M4.13 用户视角交互回归工具固化（只读公开快照、场景断言、userdb/历史隔离、TSV 标题语料）
 - [x] M4.14 非字母层控制气泡精简（数字/符号层移除中英、大小写，仅保留返回字母）
 - [x] M4.15 字符级上下文候选重排（前 1–2 字条件概率 + 稀疏回退 + 无上下文门控，26 键/九键共用）
+- [x] M4.16 评测每布局独立隔离 userdb + 本地词转移/数字先验/原排序锚定专名与数字增强 + 较大字符上下文模型
 - [ ] M5 Android TV 10-foot UI + 真遥控器按键映射
 - [ ] M6 个性化：按用户历史调整字母 / 候选 / 联想概率
 
@@ -602,8 +620,9 @@ models/                            本地 ONNX 模型（git 忽略）
 - 英文下一词联想来自约 500 行 TV/日常短语 bigram，开放域句子命中有限；拼写纠错
   只覆盖一级编辑距离（含相邻字母对调），未收录的人名/缩写会原样上屏。
 - 词首上下文只预测下一个字的首字母；同音候选已有基于前 1–2 字的字符 n-gram
-  上下文重排，但仍是浅层统计模型，专名、人名、数字串和语料外新词可能被常见
-  搭配抢位；且每个 RIME 页独立重排，不跨页全局排序。
+  上下文重排，并叠加本地词典词转移、数字/日期先验和原排序小锚，但仍是浅层统计
+  模型，本地词表未收录的人名/专名、复杂数字串和语料外新词仍可能被常见搭配抢位；
+  且每个 RIME 页独立重排，不跨页全局排序。
 - 测试/评测使用隔离 userdb；手动运行服务器仍会在 `rime/user_proto/luna_pinyin.userdb`
   累积正常的学习结果。
 - 用户视角工具是脚本模拟前端快照的策略，不是真人测试；目标文本和默认单字拼音由
